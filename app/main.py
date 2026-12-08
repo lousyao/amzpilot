@@ -44,6 +44,10 @@ logging.basicConfig(
 )
 logger = logging.getLogger("amz_scout")
 
+# httpx 每次请求都打 INFO，噪音大且无用 —— 降到 WARNING
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
+
 # 全局调度器实例
 apscheduler = BackgroundScheduler(timezone="Asia/Shanghai")
 

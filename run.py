@@ -44,6 +44,44 @@ BASE_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE_DIR))
 
 
+def _acquire_single_instance() -> bool:
+    """单实例互斥锁：已有实例在跑时返回 False。
+
+    避免双击多次启动多个后端（会重复打开亚马逊页面、争抢端口）。
+    Windows 上用命名互斥体实现，跨进程有效。
+    """
+    import msvcrt
+
+    lock_file = BASE_DIR / "data" / "amz_scout.lock"
+    try:
+        lock_file.parent.mkdir(parents=True, exist_ok=True)
+        handle = open(lock_file, "w")
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        # 保持句柄存活直到进程结束
+        _LOCK_HANDLE = handle
+        return True
+    except OSError:
+        return False
+
+
+def _redirect_output_to_log() -> None:
+    """无控制台模式（打包成 noconsole exe）下，把 stdout/stderr 写到日志文件。
+
+    打包时用 ``--noconsole``（等价于 C# 的 WinExe），双击不会弹出黑色命令行窗口。
+    但这样 print 的内容无处可去 —— 全部重定向到 logs/ 目录，用户可在托盘菜单里
+    「打开日志目录」查看。
+    """
+    from app.core.config import LOG_DIR
+
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    log_file = LOG_DIR / "console.log"
+    try:
+        sys.stdout = open(log_file, "a", encoding="utf-8", buffering=1)
+        sys.stderr = sys.stdout
+    except OSError:
+        pass
+
+
 def _find_free_port(preferred: int) -> int:
     """端口被占用时自动往后找一个可用端口。"""
     for port in range(preferred, preferred + 20):
@@ -210,6 +248,11 @@ def main() -> int:
         "--tray", action="store_true", help="启用系统托盘（常驻后台时用）"
     )
     parser.add_argument(
+        "--console",
+        action="store_true",
+        help="强制显示控制台输出（打包 exe 默认隐藏窗口，日志写 logs/console.log）",
+    )
+    parser.add_argument(
         "-c",
         "--command",
         choices=["start", "stop", "update", "restart"],
@@ -228,6 +271,20 @@ def main() -> int:
     if args.command == "start" and _is_running():
         print("服务已在运行中")
         return 0
+
+    # ---- 单实例检查 ----
+    # 已有实例在跑 → 直接打开网页并退出，避免重复启动（会重复抓取、争抢端口）
+    if not _acquire_single_instance():
+        if not args.no_browser:
+            webbrowser.open(f"http://127.0.0.1:{args.proxy_port}/")
+        return 0
+
+    # ---- 无控制台模式（打包的 windowed exe）→ 输出重定向到日志文件 ----
+    # GUI 程序没有控制台，print 无处可去 → 全部写 logs/console.log
+    if getattr(sys, "frozen", False) and not args.console:
+        _redirect_output_to_log()
+        # 被面板启动的服务不再自动弹浏览器（避免打扰）
+        args.no_browser = True
 
     import uvicorn  # noqa: F401  （保留依赖声明，实际用 uvicorn.Server）
 

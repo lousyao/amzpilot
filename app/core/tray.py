@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import webbrowser
 from typing import Optional
@@ -60,6 +61,16 @@ def start_tray(url: str, port: int) -> Optional[object]:
     def open_web(*_args) -> None:
         webbrowser.open(url)
 
+    def open_log_dir(*_args) -> None:
+        """打开日志目录（无控制台模式下用户查看日志的入口）。"""
+        try:
+            from app.core.config import LOG_DIR
+
+            LOG_DIR.mkdir(parents=True, exist_ok=True)
+            os.startfile(str(LOG_DIR))  # type: ignore[attr-defined]
+        except Exception:
+            pass
+
     def trigger_crawl(*_args) -> None:
         try:
             from app.services.scheduler import scheduler
@@ -80,11 +91,12 @@ def start_tray(url: str, port: int) -> Optional[object]:
 
     try:
         menu_items = [
-            MenuItem("打开", open_web, default=True),
+            MenuItem("打开网页", open_web, default=True),
             MenuItem("立即采集", trigger_crawl),
         ]
         if separator is not None:
             menu_items.append(separator)
+        menu_items.append(MenuItem("打开日志目录", open_log_dir))
         menu_items.append(MenuItem("退出", quit_app))
 
         icon = pystray.Icon(

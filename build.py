@@ -38,6 +38,8 @@ for _stream in (sys.stdout, sys.stderr):
 BASE_DIR = Path(__file__).resolve().parent
 DIST_DIR = BASE_DIR / "dist"
 BUILD_DIR = BASE_DIR / "build"
+# 瘦壳发行版输出目录
+SHELL_DIR = BASE_DIR / "dist_shell"
 ICON = BASE_DIR / "assets" / "app.ico"
 
 
@@ -58,8 +60,93 @@ def ensure_pyinstaller() -> None:
         run([sys.executable, "-m", "pip", "install", "pyinstaller"])
 
 
+def build_shell(args: argparse.Namespace) -> None:
+    """打包【瘦壳】发行版：只有面板 + 下载器。
+
+    与完整版的区别：
+    - 瘦壳**不含** Python 运行时与业务依赖（体积几百 KB）
+    - 首次运行「启动服务」时，瘦壳从 GitHub Releases 下载：
+      便携版 Python + 后端程序包 + 浏览器内核，落到 exe 同级的 runtime/
+    - 升级只需替换后端程序包，瘦壳不用重新分发
+
+    实现方式：把业务代码与依赖排除在打包之外，只保留面板相关模块。
+    """
+    ensure_pyinstaller()
+
+    for d in (DIST_DIR, BUILD_DIR):
+        if d.exists():
+            try:
+                shutil.rmtree(d, ignore_errors=True)
+            except OSError:
+                pass
+    SHELL_DIR.mkdir(parents=True, exist_ok=True)
+
+    cmd = [
+        sys.executable, "-m", "PyInstaller",
+        "--noconfirm", "--clean",
+        "--name", "AMZScout",
+        "--distpath", str(SHELL_DIR),
+        "--workpath", str(BUILD_DIR),
+        "--specpath", str(BUILD_DIR),
+        # 单文件分发：用户只需要一个 exe（与参考项目一致）
+        "--onefile",
+        "--windowed",  # GUI 程序：不显示命令行窗口
+        "--hidden-import", "PySide6.QtCore",
+        "--hidden-import", "PySide6.QtGui",
+        "--hidden-import", "PySide6.QtWidgets",
+        # 只收 QtWidgets/QtGui/QtCore 必需部分 —— --collect-all PySide6
+        # 会把 WebEngine / QML / 3D / Multimedia 全带上（几百 MB）
+        "--collect-submodules", "PySide6.QtCore",
+        "--collect-submodules", "PySide6.QtGui",
+        "--collect-submodules", "PySide6.QtWidgets",
+    ]
+
+    # 排除 PySide6 里用不到的大模块
+    for mod in (
+        "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets",
+        "PySide6.QtWebEngineQuick", "PySide6.QtQml", "PySide6.QtQuick3D",
+        "PySide6.Qt3DCore", "PySide6.Qt3DRender", "PySide6.QtMultimedia",
+        "PySide6.QtMultimediaWidgets", "PySide6.QtCharts", "PySide6.QtDataVisualization",
+        "PySide6.QtBluetooth", "PySide6.QtNfc", "PySide6.QtPositioning",
+        "PySide6.QtSerialPort", "PySide6.QtSensors", "PySide6.QtSql",
+        "PySide6.QtTest", "PySide6.QtDesigner", "PySide6.QtHelp",
+        "PySide6.QtPdf", "PySide6.QtPdfWidgets", "PySide6.QtSpatialAudio",
+        "PySide6.QtTextToSpeech", "PySide6.QtWebChannel", "PySide6.QtWebSockets",
+        "PySide6.QtNetworkAuth", "PySide6.QtRemoteObjects", "PySide6.QtScxml",
+        "PySide6.QtStateMachine", "PySide6.QtUiTools", "PySide6.QtSvgWidgets",
+        "PySide6.QtOpenGL", "PySide6.QtOpenGLWidgets",
+        "PySide6.QtQml", "PySide6.QtQuick", "PySide6.QtQuick3D",
+        "PySide6.QtQuickWidgets", "PySide6.QtQmlModels",
+        "PySide6.QtNetwork", "PySide6.QtQmlNetwork",
+        "shiboken6.QtQml", "shiboken6.QtQuick",
+    ):
+        cmd += ["--exclude-module", mod]
+
+    # 🔴 瘦壳只含面板 + 下载器，必须排除全部业务依赖，
+    #    否则 exe 会被 FastAPI/SQLAlchemy/Playwright 撑到几百 MB。
+    #    业务代码在运行时从 GitHub 下载的后端包里。
+    for mod in (
+        "fastapi", "starlette", "uvicorn", "sqlalchemy", "apscheduler",
+        "playwright", "bcrypt", "pydantic", "httpx", "jinja2",
+        "websocket", "yaml", "multipart", "openssl", "cryptography",
+    ):
+        cmd += ["--exclude-module", mod]
+    if ICON.exists():
+        cmd += ["--icon", str(ICON)]
+    cmd.append(str(BASE_DIR / "shell_entry.py"))
+
+    run(cmd)
+    print("\n[完成] 瘦壳发行版已生成（首次运行会自动下载运行环境）")
+
+
 def build(args: argparse.Namespace) -> None:
     """执行打包。"""
+    if args.backend_package:
+        make_backend_package()
+        return
+    if args.shell:
+        build_shell(args)
+        return
     if args.bundle_browser_only:
         # 只复制浏览器内核（CI 中先 --no-browser 打包，再单独复制内核）
         bundle_browser()
@@ -111,6 +198,16 @@ def build(args: argparse.Namespace) -> None:
     else:
         cmd.append("--onedir")
 
+    # 🔴 打包模式说明（与 C# 的 WinExe 对齐）：
+    #    Windows GUI 程序本身就【不显示】黑色命令行窗口 —— PyInstaller 要用
+    #    --windowed（等价于 WinExe），而不是 --noconsole。
+    #    区别很关键：
+    #      --noconsole  = pythonw 风格，GUI 也无法创建（图形面板开不出来）
+    #      --windowed  = WinExe 风格，GUI 正常显示，没有命令行窗口
+    #    双击 exe → 弹出图形控制台窗口；点「启动服务」才跑后端。
+    #    后端子进程用 CREATE_NO_WINDOW 启动，不额外弹窗。
+    cmd.append("--windowed" if not args.console else "--console")
+
     # 隐藏导入：这些模块被动态引用，打包器静态分析发现不了
     cmd += [
         "--hidden-import",
@@ -131,7 +228,22 @@ def build(args: argparse.Namespace) -> None:
         "sqlalchemy.dialects.sqlite",
         "--hidden-import",
         "playwright.sync_api",
+        "--hidden-import",
+        "PySide6.QtCore",
+        "--hidden-import",
+        "PySide6.QtGui",
+        "--hidden-import",
+        "PySide6.QtWidgets",
     ]
+
+    # GUI 依赖（图形控制面板）。没装 PySide6 时跳过 —— 打包仍能成功，
+    # 只是双击 exe 会退回服务模式（无面板）。
+    try:
+        import PySide6  # noqa: F401
+
+        cmd += ["--collect-all", "PySide6"]
+    except ImportError:
+        print("[警告] 未安装 PySide6，打包将不含图形控制面板（双击 exe 直接跑服务）")
 
     # 前端静态资源
     cmd += [
@@ -166,6 +278,45 @@ def build(args: argparse.Namespace) -> None:
     if zip_file.exists():
         print(f"  [分发包] {zip_file.name} ({zip_file.stat().st_size / 1024 / 1024:.0f} MB)")
     print("=" * 62)
+
+
+def make_backend_package() -> Optional[Path]:
+    """打包后端程序包（瘦壳运行时下载的对象）。
+
+    内容：app/ + web/ + run.py + amz_scout_backend.py + requirements.txt
+    解压后直接用便携版 Python 启动即可。
+    """
+    out = BASE_DIR / "AMZScout-backend.zip"
+    if out.exists():
+        out.unlink(missing_ok=True)
+
+    include_dirs = ["app", "web"]
+    include_files = [
+        "run.py",
+        "amz_scout_backend.py",
+        "requirements.txt",
+    ]
+
+    print(f"打包后端程序包 → {out.name}")
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        for d in include_dirs:
+            base = BASE_DIR / d
+            if not base.exists():
+                continue
+            for path in sorted(base.rglob("*")):
+                if not path.is_file():
+                    continue
+                if any(x in path.parts for x in ("__pycache__", ".git")):
+                    continue
+                zf.write(path, path.relative_to(BASE_DIR))
+        for f in include_files:
+            p = BASE_DIR / f
+            if p.exists():
+                zf.write(p, f)
+
+    size_mb = out.stat().st_size / 1024 / 1024
+    print(f"后端程序包完成（{size_mb:.1f} MB）")
+    return out
 
 
 def make_distribution_zip() -> Optional[Path]:
@@ -286,6 +437,21 @@ if __name__ == "__main__":
         "--make-zip-only",
         action="store_true",
         help="只把程序目录打成 zip（CI 中内核复制完成后调用）",
+    )
+    parser.add_argument(
+        "--console",
+        action="store_true",
+        help="保留黑色控制台窗口（默认只显示图形控制台，与 WinExe 一致）",
+    )
+    parser.add_argument(
+        "--shell",
+        action="store_true",
+        help="打瘦壳发行版（几百 KB，运行时自动下载运行环境）",
+    )
+    parser.add_argument(
+        "--backend-package",
+        action="store_true",
+        help="只打后端程序包（瘦壳运行时下载的对象）",
     )
     parser.add_argument("--onedir", action="store_true", help="目录模式（启动更快）")
     args = parser.parse_args()

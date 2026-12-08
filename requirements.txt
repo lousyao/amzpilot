@@ -6,7 +6,16 @@ apscheduler>=3.10
 pydantic>=2.9
 httpx>=0.27
 websocket-client>=1.8
+bcrypt>=4.1
 
-# 无头模式采集（打包分发时用，可选但建议装）
+# 无头模式采集（打包分发时用）
 # 内核需另行下载：python -m playwright install chromium
 playwright>=1.48
+
+# 图形控制面板（双击 exe 时的窗口）
+# 缺失时打包仍会成功，双击 exe 退回无面板的服务模式
+PySide6>=6.5
+
+# 系统托盘（可选增强，缺失时自动降级）
+pystray>=0.19
+pillow>=10.0
