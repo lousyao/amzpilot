@@ -22,13 +22,18 @@ IS_FROZEN = getattr(sys, "frozen", False)
 
 
 def _resolve_base_dir() -> Path:
-    """确定程序根目录。
+    """确定程序根目录（数据与日志都放这里）。
 
-    打包成单文件 exe 后，代码在临时释放目录里，但用户数据（数据库/配置/日志）
-    必须放在 exe 旁边，否则每次运行数据都丢失。所以：
-    - 打包环境：根目录 = exe 所在目录
-    - 源码环境：根目录 = 项目目录
+    优先级：
+    1. ``AMZ_SCOUT_PROGRAM_DIR`` —— 运行时包入口（amz_scout_backend.py）传入，
+       指向 exe 所在目录。🔴 必须这样：后端包在 ``runtime/backend/`` 下，
+       若用包目录当根，升级后端包会把数据库一起换掉。
+    2. 打包环境（``sys.frozen``）→ exe 所在目录
+    3. 源码环境 → 项目目录
     """
+    env_dir = os.environ.get("AMZ_SCOUT_PROGRAM_DIR")
+    if env_dir:
+        return Path(env_dir).resolve()
     if IS_FROZEN:
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parent.parent.parent
@@ -47,9 +52,14 @@ if ENV_NAME == "test":
     DATA_DIR = BASE_DIR / "data_test"
     LOG_DIR = BASE_DIR / "logs_test"
 elif ENV_NAME == "prod":
-    # 打包后 exe 同级目录；源码运行时用独立目录，避免与 dev 混用
-    DATA_DIR = BASE_DIR / ("data" if IS_FROZEN else "data_prod")
-    LOG_DIR = BASE_DIR / ("logs" if IS_FROZEN else "logs_prod")
+    # 运行时包（AMZ_SCOUT_PROGRAM_DIR 指定）→ 数据在 exe 同级；
+    # 源码直接跑 prod → 用独立的 data_prod，避免污染开发数据。
+    if os.environ.get("AMZ_SCOUT_PROGRAM_DIR"):
+        DATA_DIR = BASE_DIR / "data"
+        LOG_DIR = BASE_DIR / "logs"
+    else:
+        DATA_DIR = BASE_DIR / "data_prod"
+        LOG_DIR = BASE_DIR / "logs_prod"
 else:  # dev
     DATA_DIR = BASE_DIR / "data"
     LOG_DIR = BASE_DIR / "logs"
