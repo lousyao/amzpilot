@@ -2,11 +2,42 @@
 /**
  * 采集类目管理。
  */
-import { fetchCategories, saveCategories } from '@/api/selection'
+import {
+  collectCategoryTree,
+  fetchCategories,
+  fetchCategoryTreeStatus,
+  saveCategories,
+} from '@/api/selection'
 
 const categories = ref<any[]>([])
 const loading = ref(true)
 const saving = ref(false)
+
+// 类目树采集状态
+const treeStatus = ref<Record<string, any>>({})
+let treeTimer: ReturnType<typeof setInterval> | null = null
+
+async function loadTreeStatus() {
+  try {
+    treeStatus.value = (await fetchCategoryTreeStatus()) || {}
+  } catch { /* 忽略 */ }
+}
+
+async function collectTree() {
+  try {
+    await collectCategoryTree()
+    await loadTreeStatus()
+  } catch (error: any) {
+    console.error('[categories] 采集类目树失败', error)
+  }
+}
+
+onMounted(() => {
+  treeTimer = setInterval(loadTreeStatus, 3000)
+})
+onBeforeUnmount(() => {
+  if (treeTimer) clearInterval(treeTimer)
+})
 
 async function load() {
   loading.value = true
@@ -55,6 +86,42 @@ onMounted(load)
     </div>
 
     <VProgressLinear v-if="loading" indeterminate color="primary" class="mb-4" />
+
+    <!-- 亚马逊全站类目树采集 -->
+    <VCard class="mb-4">
+      <VCardItem>
+        <VCardTitle class="text-body-1">亚马逊全站类目树</VCardTitle>
+        <VCardSubtitle>
+          用于「浏览商品」页的类目菜单 · 已采集 {{ treeStatus.last_stats?.nodes ?? 0 }} 个节点
+          <template v-if="treeStatus.last_run"> · 上次 {{ new Date(treeStatus.last_run).toLocaleString('zh-CN', { hour12: false }) }}</template>
+        </VCardSubtitle>
+      </VCardItem>
+      <VCardText>
+        <div class="d-flex align-center ga-3 flex-wrap">
+          <VBtn
+            color="primary"
+            size="small"
+            prepend-icon="mdi-file-tree"
+            :loading="treeStatus.running"
+            :disabled="treeStatus.running"
+            @click="collectTree"
+          >
+            {{ treeStatus.running ? '采集中...' : '采集全站类目树' }}
+          </VBtn>
+          <VChip v-if="treeStatus.running" size="small" color="warning" variant="tonal">
+            采集中（请勿关闭页面）
+          </VChip>
+          <VChip v-if="treeStatus.error" size="small" color="error" variant="tonal">
+            {{ treeStatus.error }}
+          </VChip>
+        </div>
+        <VAlert v-if="treeStatus.progress?.length" type="info" variant="tonal" density="compact" class="mt-3">
+          <div style="max-height: 100px; overflow-y: auto">
+            <div v-for="(line, i) in treeStatus.progress.slice(-6)" :key="i" class="text-caption">{{ line }}</div>
+          </div>
+        </VAlert>
+      </VCardText>
+    </VCard>
 
     <VTable density="compact">
       <thead>

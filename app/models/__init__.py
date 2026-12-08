@@ -50,6 +50,31 @@ class Category(Base):
     snapshots: Mapped[list["Snapshot"]] = relationship(back_populates="category")
 
 
+class CategoryTreeNode(Base):
+    """亚马逊全站类目树节点（复刻站点类目菜单的数据源）。
+
+    🔴 与 ``Category`` 的区别：
+       ``Category`` 是【用户配置的采集目标】（New Releases 榜单子类目）；
+       本表是【采集来的亚马逊站点类目树】，供前端「浏览商品」的类目菜单使用。
+       两者职责不同，不能混在一张表里。
+
+    节点 ID 用亚马逊的 ``node=<id>``（URL 里的数字），如 289913 = Small Appliances。
+    层级与父子关系来自 ``ref=zg_bs_nav_<类目>_<层级>_<父node>``。
+    """
+
+    __tablename__ = "category_tree"
+
+    node_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(255), default="")
+    parent_id: Mapped[Optional[str]] = mapped_column(String(64), default=None, index=True)
+    level: Mapped[int] = mapped_column(Integer, default=0)
+    sort: Mapped[int] = mapped_column(Integer, default=0)
+    url: Mapped[str] = mapped_column(String(512), default="")
+    slug: Mapped[str] = mapped_column(String(128), default="")
+    product_count: Mapped[Optional[int]] = mapped_column(Integer, default=None)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+
+
 class Product(Base):
     """商品主表：保存该 ASIN 最新一次抓到的字段。"""
 

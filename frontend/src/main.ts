@@ -37,3 +37,15 @@ app
   .use(ConfirmDialog)
 
 app.mount('#app')
+
+// 🔴 Vue 挂载成功后立即移除启动屏。
+//    不要依赖 index.html 里的内联 module script —— Vite 构建时会把它
+//    转成外部 assets/*.js，内联的 dismiss 代码会丢失，导致卡在 logo。
+function dismissBootScreen() {
+  const boot = document.getElementById('boot-screen')
+  if (!boot) return
+  boot.classList.add('fade-out')
+  setTimeout(() => boot.remove(), 300)
+}
+dismissBootScreen()
+

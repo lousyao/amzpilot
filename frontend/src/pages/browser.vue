@@ -6,19 +6,10 @@
  *    改为浏览【后端采集好的数据】：
  *    左侧是复刻亚马逊站点的类目树菜单，右侧是商品网格。
  */
-import { fetchRankings, type ProductItem } from '@/api/selection'
-import { getToken } from '@/api/amzpilot'
+import { fetchCategoryTree, fetchRankings, type CategoryTreeNode, type ProductItem } from '@/api/selection'
 import CategoryTree from '@/components/selection/CategoryTree.vue'
 
-interface CategoryNode {
-  id: string
-  name: string
-  level: number
-  children?: CategoryNode[]
-  product_count?: number
-}
-
-const tree = ref<CategoryNode[]>([])
+const tree = ref<CategoryTreeNode[]>([])
 const items = ref<ProductItem[]>([])
 const selected = ref<string | null>(null)
 const loading = ref(false)
@@ -29,11 +20,7 @@ const keyword = ref('')
 async function loadTree() {
   treeLoading.value = true
   try {
-    const resp = await fetch('/api/v1/categories/tree', {
-      headers: { Authorization: `Bearer ${getToken()}` },
-    })
-    const body = await resp.json()
-    tree.value = body?.data?.items || body?.data || []
+    tree.value = (await fetchCategoryTree()) || []
   } catch (error) {
     console.error('[browser] 加载类目树失败', error)
     tree.value = []

@@ -161,7 +161,10 @@ export interface RunOut {
 
 /** 触发采集。 */
 export function triggerRun(categoryId?: string): Promise<any> {
-  return apiPost('/run', {}, { params: { category_id: categoryId } })
+  // 🔴 apiPost 只接受 (url, payload) 两个参数 —— 查询串直接拼到 URL 上。
+  //    后端 /run 支持 category_id 查询参数（当前调度器忽略，保留兼容）。
+  const suffix = categoryId ? `?category_id=${encodeURIComponent(categoryId)}` : ''
+  return apiPost(`/run${suffix}`, {})
 }
 
 /** 运行记录。 */
@@ -197,6 +200,40 @@ export function fetchCategories(): Promise<CategoryItem[]> {
 /** 保存类目。 */
 export function saveCategories(categories: CategoryItem[]): Promise<any> {
   return apiPut('/categories', categories)
+}
+
+/** 类目树节点（亚马逊全站类目，供浏览商品左侧菜单）。 */
+export interface CategoryTreeNode {
+  id: string
+  node_id: string
+  name: string
+  parent_id: string | null
+  level: number
+  sort: number
+  url: string
+  slug: string
+  product_count: number | null
+  children?: CategoryTreeNode[]
+}
+
+/** 亚马逊全站类目树（嵌套）。 */
+export function fetchCategoryTree(onlyWithProducts = false): Promise<CategoryTreeNode[]> {
+  return apiGet('/categories/tree', { only_with_products: onlyWithProducts })
+}
+
+/** 类目树平铺列表。 */
+export function fetchCategoryTreeFlat(): Promise<CategoryTreeNode[]> {
+  return apiGet('/categories/tree/flat')
+}
+
+/** 类目树采集状态。 */
+export function fetchCategoryTreeStatus(): Promise<Record<string, any>> {
+  return apiGet('/categories/tree/status')
+}
+
+/** 触发类目树采集。 */
+export function collectCategoryTree(): Promise<any> {
+  return apiPost('/categories/tree/collect')
 }
 
 /** 筛选规则。 */
