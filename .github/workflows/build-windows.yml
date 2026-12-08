@@ -50,7 +50,7 @@ jobs:
           dotnet-version: '8.0.x'
 
       - name: 编译 .NET 瘦壳
-        run: dotnet publish dotnet_shell\AMZScout.csproj -c Release -r win-x64 --self-contained false -o dist_shell
+        run: dotnet publish dotnet_shell\AMZScout.csproj -c Release -r win-x64 --self-contained true -o dist_shell
 
       - name: 打包后端程序包
         run: python build.py --backend-package
