@@ -1,0 +1,253 @@
+"""业务服务层：编排采集、入库、优选。"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.analysis import rules as rule_engine
+from app.analysis import trend as trend_engine
+from app.collectors.newreleases import NewReleasesCollector, ScrapeResult
+from app.core.antiban import BudgetExceeded, CaptchaDetected, guard
+from app.core.config import config
+from app.models import Category, Product, Run, Selection, Snapshot
+
+
+# ---------------------------------------------------------------- 类目
+
+def sync_categories(session: Session) -> List[Category]:
+    """把配置里的类目同步到数据库。"""
+    cats = config.get("categories", default=[]) or []
+    existing = {c.id: c for c in session.execute(select(Category)).scalars()}
+    for item in cats:
+        row = existing.get(item["id"])
+        if row is None:
+            row = Category(id=item["id"])
+            session.add(row)
+        row.name = item.get("name", "")
+        row.path = item.get("path", "")
+        row.url = item.get("url", "")
+        row.enabled = bool(item.get("enabled", True))
+    session.flush()
+    return list(session.execute(select(Category)).scalars())
+
+
+# ---------------------------------------------------------------- 入库
+
+def persist_scrape(
+    session: Session,
+    result: ScrapeResult,
+    run_id: Optional[int] = None,
+) -> Tuple[int, int]:
+    """把抓取结果写入数据库。
+
+    商品主表做 upsert（保留已有人工标记的 status/decision_note），
+    同时为每个商品写一条快照用于趋势分析。
+
+    Args:
+        session: 数据库会话。
+        result: 抓取结果。
+        run_id: 关联的运行记录 ID。
+
+    Returns:
+        ``(新增商品数, 更新商品数)``。
+    """
+    cat = session.execute(
+        select(Category).where(Category.id == result.category_id)
+    ).scalar_one_or_none()
+    if cat is None:
+        # 🔴 类目必须先落库：Product.category_id 有外键约束指向 categories.id，
+        #    类目不存在时插入商品会直接触发 FOREIGN KEY constraint failed。
+        cat = Category(id=result.category_id, name=result.category_name or result.category_id)
+        session.add(cat)
+        session.flush()
+
+    existing = {
+        p.asin: p
+        for p in session.execute(
+            select(Product).where(Product.asin.in_([i.asin for i in result.items]))
+        ).scalars()
+    }
+
+    created = 0
+    updated = 0
+    now = datetime.now()
+
+    for item in result.items:
+        product = existing.get(item.asin)
+        if product is None:
+            product = Product(asin=item.asin, status="new")
+            session.add(product)
+            created += 1
+        else:
+            updated += 1
+
+        product.title = item.title or product.title
+        product.brand = item.brand or product.brand
+        product.image_url = item.image or product.image_url
+        product.product_url = item.url or product.product_url
+        product.category_id = result.category_id
+        product.category_name = result.category_name or product.category_name
+        product.rank = item.rank
+        product.price = item.price
+        product.rating = item.stars
+        product.reviews = item.reviews
+        product.sales_30d = item.sales_30d
+        product.sales_30d_child = item.sales_30d_child
+        product.revenue_30d = item.revenue_30d
+        product.fba_fee = item.fba_fee
+        product.bsr = item.bsr
+        product.street_date = item.street_date or product.street_date
+        product.listed_days = item.listed_days
+        product.seller = item.seller or product.seller
+        product.variants = item.variants
+        product.organic_terms = item.organic_terms
+        product.last_seen = now
+
+        # 快照：同一 run 内同一 ASIN 只写一条
+        if run_id is not None:
+            has = session.execute(
+                select(Snapshot.id).where(
+                    Snapshot.asin == item.asin, Snapshot.run_id == run_id
+                )
+            ).first()
+            if has is None:
+                session.add(
+                    Snapshot(
+                        asin=item.asin,
+                        category_id=result.category_id,
+                        run_id=run_id,
+                        rank=item.rank,
+                        price=item.price,
+                        rating=item.stars,
+                        reviews=item.reviews,
+                        sales_30d=item.sales_30d,
+                        captured_at=now,
+                    )
+                )
+
+    session.flush()
+    return created, updated
+
+
+# ---------------------------------------------------------------- 优选
+
+def select_products(
+    session: Session,
+    category_id: Optional[str] = None,
+    limit: int = 60,
+    rules: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """执行规则优选。
+
+    流程：取商品 → 计算趋势 → 硬过滤 → 加权打分 → 排序 → 落库 Selection。
+
+    Args:
+        session: 数据库会话。
+        category_id: 限定类目；None 表示全部。
+        limit: 返回条数。
+        rules: 规则配置，默认读全局。
+
+    Returns:
+        含 ``items`` / ``rejected`` / ``stats`` 的字典。
+    """
+    rules = rules if rules is not None else (config.get("rules", default={}) or {})
+
+    stmt = select(Product)
+    if category_id:
+        stmt = stmt.where(Product.category_id == category_id)
+    products = list(session.execute(stmt).scalars())
+    products.sort(key=lambda p: (p.rank if p.rank is not None else 10**6))
+
+    items: List[Dict[str, Any]] = [_product_to_dict(p) for p in products]
+
+    # 趋势：需要快照历史
+    threshold = int(rules.get("rank_rise_threshold") or 3)
+    trend_map = trend_engine.analyze(session, rank_rise_threshold=threshold)
+    trends = {asin: info.get("trend", "new") for asin, info in trend_map.items()}
+
+    passed, rejected = rule_engine.evaluate(items, rules, trends)
+
+    # 组装返回
+    by_asin = {i["asin"]: i for i in items}
+    out_items: List[Dict[str, Any]] = []
+    for ev in passed[:limit]:
+        raw = by_asin[ev.asin]
+        enriched = dict(raw)
+        enriched["score"] = round(ev.score, 2)
+        enriched["score_detail"] = ev.detail_dict()
+        enriched["trend"] = ev.trend
+        enriched["trend_points"] = trend_map.get(ev.asin, {}).get("points", [])
+        enriched["gross_margin"] = rule_engine.gross_margin(raw)
+        out_items.append(enriched)
+
+    rejected_out = [
+        {
+            "asin": item.get("asin"),
+            "title": (item.get("title") or "")[:120],
+            "price": item.get("price"),
+            "reason": reason,
+        }
+        for item, reason in rejected[:200]
+    ]
+
+    # 落库优选结果
+    rules_version = int(rules.get("version") or 1)
+    for enriched in out_items:
+        session.add(
+            Selection(
+                asin=enriched["asin"],
+                title=enriched.get("title", ""),
+                category_name=enriched.get("category_name", ""),
+                score=enriched["score"],
+                score_detail=json.dumps(enriched["score_detail"], ensure_ascii=False),
+                rank=enriched.get("rank"),
+                price=enriched.get("price"),
+                sales_30d=enriched.get("sales_30d"),
+                trend=enriched.get("trend", ""),
+                rules_version=rules_version,
+            )
+        )
+
+    stats = {
+        "total_scanned": len(items),
+        "passed": len(passed),
+        "rejected": len(rejected),
+        "returned": len(out_items),
+        "rules_version": rules_version,
+    }
+    return {"items": out_items, "rejected": rejected_out, "stats": stats}
+
+
+def _product_to_dict(p: Product) -> Dict[str, Any]:
+    """ORM 对象转字典。"""
+    return {
+        "asin": p.asin,
+        "title": p.title,
+        "brand": p.brand,
+        "image_url": p.image_url,
+        "product_url": p.product_url,
+        "category_id": p.category_id,
+        "category_name": p.category_name,
+        "rank": p.rank,
+        "price": p.price,
+        "rating": p.rating,
+        "reviews": p.reviews,
+        "sales_30d": p.sales_30d,
+        "sales_30d_child": p.sales_30d_child,
+        "revenue_30d": p.revenue_30d,
+        "fba_fee": p.fba_fee,
+        "bsr": p.bsr,
+        "street_date": p.street_date,
+        "listed_days": p.listed_days,
+        "seller": p.seller,
+        "variants": p.variants,
+        "organic_terms": p.organic_terms,
+        "status": p.status,
+        "first_seen": p.first_seen.isoformat() if p.first_seen else None,
+        "last_seen": p.last_seen.isoformat() if p.last_seen else None,
+    }

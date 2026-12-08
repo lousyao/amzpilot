@@ -1,0 +1,169 @@
+"""FastAPI 应用入口。
+
+后端 FastAPI 统一挂载 API，前端独立静态资源。
+同时内置 APScheduler 定时任务，实现 24 小时常驻运行。
+
+启动方式::
+
+    python run.py
+    # 或
+    uvicorn app.main:app --host 127.0.0.1 --port 8760
+"""
+
+from __future__ import annotations
+
+import logging
+import sys
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import AsyncIterator
+
+from apscheduler.schedulers.background import BackgroundScheduler
+from apscheduler.triggers.interval import IntervalTrigger
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
+
+from app import __version__
+from app.api.v1 import router as api_v1_router
+from app.core.config import BASE_DIR, LOG_DIR, WEB_DIR, config
+from app.core.database import init_db, session_scope
+from app.services import scout
+from app.services.scheduler import scheduler
+
+LOG_DIR.mkdir(parents=True, exist_ok=True)
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    handlers=[
+        logging.StreamHandler(sys.stdout),
+        logging.FileHandler(LOG_DIR / "amz_scout.log", encoding="utf-8"),
+    ],
+)
+logger = logging.getLogger("amz_scout")
+
+# 全局调度器实例
+apscheduler = BackgroundScheduler(timezone="Asia/Shanghai")
+
+
+def _scheduled_job() -> None:
+    """定时采集任务。"""
+    if not config.get("system", "enabled", default=True):
+        logger.info("[scheduler] 系统已停用定时采集")
+        return
+    try:
+        logger.info("[scheduler] 定时采集开始")
+        result = scheduler.run_now("schedule")
+        logger.info("[scheduler] 定时采集结束: %s", result.get("message"))
+    except Exception as exc:
+        logger.exception("[scheduler] 定时采集异常: %s", exc)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """应用生命周期：启动时建表并注册定时任务，关闭时优雅停止。"""
+    # 🔴 先处理待应用的更新：此时旧 exe 已退出，可以安全覆盖自己
+    try:
+        from app.services.updater import apply_pending_update
+
+        applied = apply_pending_update()
+        if applied:
+            logger.info("[updater] 已切换到新版本 v%s", applied)
+    except Exception as exc:
+        logger.warning("[updater] 待处理更新失败：%s", exc)
+
+    # 代理：注入环境变量 + git 全局配置
+    try:
+        from app.core.proxy import setup_from_config
+
+        proxy = setup_from_config()
+        if proxy:
+            logger.info("[proxy] 已启用代理：%s", proxy)
+    except Exception as exc:
+        logger.warning("[proxy] 代理配置失败：%s", exc)
+
+    init_db()
+    with session_scope() as session:
+        scout.sync_categories(session)
+    logger.info("[amz_scout] 数据库就绪 v%s", __version__)
+
+    interval = int(config.get("system", "schedule_interval_minutes", default=90) or 90)
+    apscheduler.add_job(
+        _scheduled_job,
+        trigger=IntervalTrigger(minutes=interval),
+        id="amz_scout_crawl",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,  # 错过的时间点不堆积
+        misfire_grace_time=600,
+    )
+    apscheduler.start()
+    logger.info("[amz_scout] 定时任务已启动，周期 %d 分钟", interval)
+
+    yield
+
+    # 优雅停止：先通知业务任务收尾，再停调度器
+    from app.core.shutdown import request_stop
+
+    request_stop()
+    apscheduler.shutdown(wait=True)
+    logger.info("[amz_scout] 已停止")
+
+
+app = FastAPI(
+    title="AMZ 选品库",
+    description="Amazon New Releases 榜单实时采集与规则化选品系统（本地运行）",
+    version=__version__,
+    lifespan=lifespan,
+)
+
+# CORS：反代同源部署时其实不需要，但保留以便直连 API 端口做调试
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(api_v1_router)
+
+# 统一异常处理：所有错误都转成 {success, message, data} 结构，
+# 前端不必为不同错误形态写不同解析逻辑
+from app.api.response import install_exception_handlers  # noqa: E402
+
+install_exception_handlers(app)
+
+
+@app.get("/api/health")
+def health() -> dict:
+    """健康检查。"""
+    return {"success": True, "status": "ok", "version": __version__}
+
+
+# ---------- 前端静态资源 ----------
+
+if (WEB_DIR / "static").exists():
+    app.mount(
+        "/static", StaticFiles(directory=str(WEB_DIR / "static")), name="static"
+    )
+
+
+@app.get("/")
+def index() -> FileResponse:
+    """前端入口页。"""
+    index_file = WEB_DIR / "index.html"
+    if not index_file.exists():
+        raise HTTPException(status_code=500, detail="前端资源缺失")
+    return FileResponse(index_file)
+
+
+@app.get("/favicon.ico")
+def favicon() -> Response:
+    """站点图标（避免浏览器 404 噪音）。"""
+    icon = WEB_DIR / "static" / "favicon.svg"
+    if icon.exists():
+        return FileResponse(icon, media_type="image/svg+xml")
+    return Response(status_code=204)

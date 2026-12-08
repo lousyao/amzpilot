@@ -1,0 +1,27 @@
+# 默认按文本处理，检出时统一为 LF（Windows 上 git 会自动转 CRLF）
+* text=auto eol=lf
+
+# Python 源码
+*.py text eol=lf
+
+# 前端资源
+*.js text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+
+# Windows 批处理与配置必须保留 CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# 二进制
+*.exe binary
+*.jpg binary
+*.png binary
+*.ico binary
+*.zip binary

@@ -1,0 +1,219 @@
+"""采集编排：定时任务、手动触发、运行记录。
+
+调度策略（防风控优先）：
+- 每次运行最多抓 ``max_categories_per_run`` 个类目（默认 3），不全量扫。
+- 类目之间强制长间隔（默认 45 秒 + 抖动）。
+- 同一类目两次抓取间隔不足则跳过，标记为 ``skipped`` 而不是硬等。
+- 命中验证码立即熔断，本轮剩余类目全部跳过。
+- 单日请求预算用尽则整轮终止。
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import traceback
+from datetime import datetime
+from typing import Any, Dict, List, Optional
+
+from app.collectors.factory import UnifiedCollector
+from app.core.antiban import BudgetExceeded, CaptchaDetected, guard
+from app.core.config import config
+from app.core.database import session_scope
+from app.core.shutdown import is_stopping
+from app.models import Run
+from app.services import scout
+
+# 运行锁：保证同一时刻只有一个采集任务在跑（并发导航极易触发风控）
+_run_lock = threading.Lock()
+
+
+class SchedulerService:
+    """采集任务调度器。"""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._running = False
+        self._last_error: Optional[str] = None
+        self._last_run_at: Optional[datetime] = None
+        self._next_run_at: Optional[datetime] = None
+
+    # ---------- 状态 ----------
+
+    @property
+    def is_running(self) -> bool:
+        with self._lock:
+            return self._running
+
+    def status(self) -> Dict[str, Any]:
+        """返回调度状态，供前端展示。"""
+        return {
+            "running": self.is_running,
+            "enabled": bool(config.get("system", "enabled", default=True)),
+            "interval_minutes": int(
+                config.get("system", "schedule_interval_minutes", default=90) or 90
+            ),
+            "last_run_at": self._last_run_at.isoformat() if self._last_run_at else None,
+            "next_run_at": self._next_run_at.isoformat() if self._next_run_at else None,
+            "last_error": self._last_error,
+            "guard": guard.status(),
+        }
+
+    def set_next_run(self, when: Optional[datetime]) -> None:
+        with self._lock:
+            self._next_run_at = when
+
+    # ---------- 执行 ----------
+
+    def run_now(self, trigger: str = "manual", category_ids: Optional[List[str]] = None) -> Dict[str, Any]:
+        """立即执行一轮采集（同步阻塞）。
+
+        Args:
+            trigger: 触发来源（manual/schedule）。
+            category_ids: 限定类目；None 表示按配置顺序取。
+
+        Returns:
+            运行结果摘要。
+        """
+        if not _run_lock.acquire(blocking=False):
+            return {
+                "success": False,
+                "message": "已有采集任务在运行中，请稍候",
+                "running": True,
+            }
+        try:
+            return self._execute(trigger, category_ids)
+        finally:
+            _run_lock.release()
+
+    def run_in_background(self, trigger: str = "manual") -> None:
+        """在后台线程执行采集，供 API 立即返回。"""
+
+        def _target() -> None:
+            try:
+                self.run_now(trigger)
+            except Exception:
+                pass
+
+        threading.Thread(target=_target, name="scout-run", daemon=True).start()
+
+    def _execute(
+        self, trigger: str, category_ids: Optional[List[str]]
+    ) -> Dict[str, Any]:
+        """实际执行一轮采集。"""
+        with self._lock:
+            self._running = True
+            self._last_error = None
+
+        with session_scope() as session:
+            run = Run(status="running", trigger=trigger)
+            session.add(run)
+            session.flush()
+            run_id = run.id
+
+        collector = UnifiedCollector()
+        cats = self._pick_categories(category_ids)
+        stats: Dict[str, Any] = {"captcha": False, "notes": []}
+        ok_count = 0
+        items_total = 0
+        message = ""
+
+        try:
+            if not collector.available():
+                message = (
+                    "无可用浏览器：CDP 端口未开启且无头模式不可用"
+                    "（请用 --remote-debugging-port=9222 启动 Chrome，或检查 Playwright 内核）"
+                )
+            else:
+                stats["mode"] = collector.active_mode()
+                for idx, cat in enumerate(cats):
+                    # 🔴 收到停止信号就放弃剩余类目 —— 协作停止，
+                    #    避免正在导航时被强杀，留下半截事务或不完整快照。
+                    if is_stopping():
+                        stats["notes"].append("收到停止信号，中止本轮剩余类目")
+                        break
+
+                    if idx > 0:
+                        guard.sleep_between_categories()
+
+                    need = guard.check_category_gap(cat["id"])
+                    if need is not None:
+                        stats["notes"].append(
+                            f"{cat.get('name', cat['id'])} 间隔不足，跳过（还需 {need // 60} 分钟）"
+                        )
+                        continue
+
+                    try:
+                        result = collector.fetch(cat)
+                    except CaptchaDetected as exc:
+                        stats["captcha"] = True
+                        stats["notes"].append(str(exc))
+                        message = str(exc)
+                        break  # 熔断：不再继续抓取
+                    except BudgetExceeded as exc:
+                        stats["notes"].append(str(exc))
+                        message = str(exc)
+                        break
+                    except Exception as exc:
+                        stats["notes"].append(f"{cat.get('name', cat['id'])} 抓取失败: {exc}")
+                        continue
+
+                    with session_scope() as session:
+                        created, updated = scout.persist_scrape(session, result, run_id)
+                        items_total += result.count
+                    ok_count += 1
+                    stats.setdefault("results", []).append(
+                        {
+                            "category": cat.get("name", cat["id"]),
+                            "count": result.count,
+                            "created": created,
+                            "updated": updated,
+                        }
+                    )
+        except Exception as exc:  # 兜底：任何未预期异常都要留痕
+            message = f"任务异常: {exc}"
+            stats["traceback"] = traceback.format_exc()[-2000:]
+        finally:
+            with session_scope() as session:
+                run = session.get(Run, run_id)
+                if run is not None:
+                    run.finished_at = datetime.now()
+                    run.status = (
+                        "success"
+                        if ok_count > 0
+                        else ("failed" if message else "skipped")
+                    )
+                    run.categories_total = len(cats)
+                    run.categories_ok = ok_count
+                    run.items_total = items_total
+                    run.message = message or f"成功抓取 {ok_count} 个类目 / {items_total} 条"
+                    run.stats_json = json.dumps(stats, ensure_ascii=False)
+
+            with self._lock:
+                self._running = False
+                self._last_run_at = datetime.now()
+                if message:
+                    self._last_error = message
+
+        return {
+            "success": ok_count > 0,
+            "message": message or f"成功抓取 {ok_count} 个类目 / {items_total} 条商品",
+            "run_id": run_id,
+            "categories_ok": ok_count,
+            "categories_total": len(cats),
+            "items_total": items_total,
+            "stats": stats,
+        }
+
+    def _pick_categories(self, category_ids: Optional[List[str]]) -> List[Dict[str, Any]]:
+        """按配置选取本轮要抓的类目。"""
+        cats = config.enabled_categories()
+        if category_ids:
+            wanted = set(category_ids)
+            cats = [c for c in cats if c["id"] in wanted]
+        limit = int(config.get("system", "max_categories_per_run", default=3) or 3)
+        return cats[:limit]
+
+
+# 全局单例
+scheduler = SchedulerService()

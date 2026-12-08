@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AMZ 选品库</title>
+<link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+<div id="app">
+  <!-- ============ 侧边栏 ============ -->
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-logo">AMZ</div>
+      <div class="brand-text">
+        <div class="brand-title">选品库</div>
+        <div class="brand-sub">New Releases</div>
+      </div>
+    </div>
+
+    <nav class="nav">
+      <div class="nav-group">榜单</div>
+      <a class="nav-item active" data-view="rankings" href="javascript:;">
+        <span class="nav-icon">▦</span><span>New Releases</span>
+      </a>
+      <a class="nav-item" data-view="shortlist" href="javascript:;">
+        <span class="nav-icon">★</span><span>优选清单</span>
+      </a>
+      <a class="nav-item" data-view="trends" href="javascript:;">
+        <span class="nav-icon">📈</span><span>走势分析</span>
+      </a>
+
+      <div class="nav-group">配置</div>
+      <a class="nav-item" data-view="categories" href="javascript:;">
+        <span class="nav-icon">☰</span><span>采集类目</span>
+      </a>
+      <a class="nav-item" data-view="rules" href="javascript:;">
+        <span class="nav-icon">⚙</span><span>筛选规则</span>
+      </a>
+      <a class="nav-item" data-view="system" href="javascript:;">
+        <span class="nav-icon">⚡</span><span>系统参数</span>
+      </a>
+
+      <div class="nav-group">运行</div>
+      <a class="nav-item" data-view="runs" href="javascript:;">
+        <span class="nav-icon">⟳</span><span>运行记录</span>
+      </a>
+    </nav>
+
+    <div class="sidebar-footer">
+      <div class="guard-box">
+        <div class="guard-row">
+          <span>今日配额</span>
+          <span id="guard-used">- / -</span>
+        </div>
+        <div class="guard-bar"><div class="guard-fill" id="guard-fill"></div></div>
+        <div class="guard-status" id="guard-state">状态正常</div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ============ 主区域 ============ -->
+  <main class="main">
+    <header class="topbar">
+      <div class="topbar-left">
+        <h1 class="page-title" id="page-title">New Releases 榜单</h1>
+        <span class="page-desc" id="page-desc">Amazon 美国站新品榜实时采集</span>
+      </div>
+      <div class="topbar-right">
+        <div class="status-chip" id="run-chip">
+          <span class="dot"></span><span id="run-text">就绪</span>
+        </div>
+        <button class="btn" id="btn-update" title="从 GitHub 检查新版本">检查更新</button>
+        <button class="btn btn-primary" id="btn-run">
+          <span class="btn-icon">⟳</span>立即采集
+        </button>
+        <button class="btn" id="btn-refresh">刷新</button>
+      </div>
+    </header>
+
+    <!-- 筛选条 -->
+    <section class="filterbar" id="filterbar">
+      <div class="filter-group">
+        <label>类目</label>
+        <select id="f-category"><option value="">全部类目</option></select>
+      </div>
+      <div class="filter-group">
+        <label>排序</label>
+        <select id="f-sort">
+          <option value="score">优选得分</option>
+          <option value="rank">榜单排名</option>
+          <option value="sales">近30天销量</option>
+          <option value="price_asc">价格从低到高</option>
+          <option value="price_desc">价格从高到低</option>
+          <option value="rating">评分</option>
+          <option value="listed_days">上架时间</option>
+        </select>
+      </div>
+      <div class="filter-group">
+        <label>价格</label>
+        <input id="f-price-min" type="number" step="0.5" placeholder="最低">
+        <span class="tilde">~</span>
+        <input id="f-price-max" type="number" step="0.5" placeholder="最高">
+      </div>
+      <div class="filter-group">
+        <label>评分≥</label>
+        <input id="f-rating" type="number" step="0.1" placeholder="4.0">
+      </div>
+      <div class="filter-group">
+        <label>销量≥</label>
+        <input id="f-sales" type="number" step="10" placeholder="0">
+      </div>
+      <div class="filter-group">
+        <label>上架≤</label>
+        <input id="f-days" type="number" step="10" placeholder="180">天
+      </div>
+      <div class="filter-group">
+        <label>趋势</label>
+        <select id="f-trend">
+          <option value="">全部</option>
+          <option value="rising">上升</option>
+          <option value="stable">稳定</option>
+          <option value="new">新上榜</option>
+          <option value="falling">下降</option>
+        </select>
+      </div>
+      <div class="filter-group">
+        <label>搜索</label>
+        <input id="f-search" type="text" placeholder="标题 / 品牌 / ASIN">
+      </div>
+      <div class="filter-actions">
+        <button class="btn btn-sm" id="btn-apply">应用</button>
+        <button class="btn btn-sm btn-ghost" id="btn-reset">重置</button>
+      </div>
+    </section>
+
+    <!-- 统计条 -->
+    <section class="statbar" id="statbar">
+      <div class="stat"><span class="stat-label">扫描</span><span class="stat-value" id="s-scanned">0</span></div>
+      <div class="stat"><span class="stat-label">通过</span><span class="stat-value ok" id="s-passed">0</span></div>
+      <div class="stat"><span class="stat-label">剔除</span><span class="stat-value muted" id="s-rejected">0</span></div>
+      <div class="stat"><span class="stat-label">显示</span><span class="stat-value" id="s-shown">0</span></div>
+      <div class="stat-spacer"></div>
+      <div class="stat-note" id="s-note"></div>
+    </section>
+
+    <!-- 内容区 -->
+    <section class="content" id="content">
+      <div class="card-grid" id="card-grid"></div>
+      <div class="empty" id="empty-state">
+        <div class="empty-icon">📦</div>
+        <div class="empty-title">暂无数据</div>
+        <div class="empty-desc">点击右上角「立即采集」抓取 Amazon New Releases 榜单</div>
+      </div>
+      <div class="loading" id="loading"><div class="spinner"></div><span>加载中…</span></div>
+    </section>
+  </main>
+</div>
+
+<!-- 详情抽屉 -->
+<div class="drawer-mask" id="drawer-mask"></div>
+<aside class="drawer" id="drawer">
+  <div class="drawer-head">
+    <span id="drawer-title">商品详情</span>
+    <button class="drawer-close" id="drawer-close">✕</button>
+  </div>
+  <div class="drawer-body" id="drawer-body"></div>
+</aside>
+
+<!-- 配置弹窗 -->
+<div class="modal-mask" id="modal-mask">
+  <div class="modal">
+    <div class="modal-head">
+      <span id="modal-title">配置</span>
+      <button class="drawer-close" id="modal-close">✕</button>
+    </div>
+    <div class="modal-body" id="modal-body"></div>
+  </div>
+</div>
+
+<div class="toast-wrap" id="toast-wrap"></div>
+
+<script src="/static/js/app.js"></script>
+</body>
+</html>
