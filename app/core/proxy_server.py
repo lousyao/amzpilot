@@ -38,6 +38,9 @@ JS_CSS_MAX_AGE = 30 * 24 * 3600      # 30 天
 ASSET_MAX_AGE = 365 * 24 * 3600      # 1 年
 INDEX_CACHE_CONTROL = "no-cache, no-store, must-revalidate"
 
+# 由后端渲染的页面路由（不走静态回退）
+BACKEND_PAGES = ("/login",)
+
 
 class ProxyHeadersMiddleware(BaseHTTPMiddleware):
     """给反代进来的请求补齐来源信息。
@@ -178,14 +181,17 @@ def create_proxy_app(
 
     @app.api_route(
         "/{full_path:path}",
-        methods=["GET", "HEAD"],
+        methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     )
     async def proxy_request(request: Request, full_path: str):
         """把请求按路径分层转发：/api → 后端，其余 → 前端静态资源。"""
         path = request.url.path
 
-        # ---- API 转发 ----
-        if path.startswith("/api"):
+        # ---- API 与后端页面路由 → 转发后端 ----
+        # 🔴 /login 必须转发后端，不能走静态回退 ——
+        #    否则反代会把任意未知路径都回退成 index.html，
+        #    登录页拿不到（浏览器会拿到主界面而不是登录表单）。
+        if path.startswith("/api") or path in BACKEND_PAGES:
             body = await request.body()
             headers = {
                 k: v

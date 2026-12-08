@@ -59,15 +59,18 @@ jobs:
       - name: 上传产物
         uses: actions/upload-artifact@v4
         with:
-          name: amz-scout-windows
+          name: amzscout-windows
           path: |
             AMZScout-Windows.zip
             dist/AMZScout.exe
+            browsers.zip
           retention-days: 30
 
-      # 🔴 Release 只挂 2 个附件：整个程序目录的 zip + 单独的 exe。
-      #    逐个上传 runtime/browsers 下几百个 Chromium 碎片文件会触发
-      #    GitHub 二次速率限制导致构建失败（2026-12-08 实测）。
+      # 🔴 Release 挂 3 个附件：程序目录 zip + 单独 exe + 内核 zip。
+      #    内核 zip 是【单个压缩文件】，供精简版 exe 首启自动下载部署 ——
+      #    用户不需要手工解压（程序自己下载并部署到 runtime/browsers/）。
+      #    🔴 绝不能逐个上传 runtime/browsers 下几百个 Chromium 碎片文件，
+      #    那会触发 GitHub 二次速率限制导致构建失败（2026-12-08 实测）。
       - name: 创建 Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
@@ -75,6 +78,7 @@ jobs:
           files: |
             AMZScout-Windows.zip
             dist/AMZScout.exe
+            browsers.zip
           generate_release_notes: true
           body: |
             ## AMZ 选品库 ${{ github.ref_name }}
@@ -86,7 +90,10 @@ jobs:
             无需任何额外配置。
 
             **精简版**：`AMZScout.exe` —— 仅主程序（约 60MB），
-            首次运行会自动下载浏览器内核（也可用已安装的 Chrome）。
+            首次运行会自动下载部署浏览器内核（也可用已安装的 Chrome）。
+
+            `browsers.zip` 是内核包，供程序自动部署使用，
+            **不需要手工解压**。
 
             **端口**：反代 3555（访问入口）/ API 3556（后端）。
 

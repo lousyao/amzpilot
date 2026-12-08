@@ -34,9 +34,26 @@ def _resolve_base_dir() -> Path:
     return Path(__file__).resolve().parent.parent.parent
 
 
+# 🔴 环境隔离：dev（开发）/ test（测试）/ prod（打包分发）
+#    通过环境变量 AMZ_SCOUT_ENV 切换数据与日志目录，各环境完全独立，
+#    测试数据不会污染开发数据，打包后也不会带上开发期的脏数据。
+ENV_NAME = (os.environ.get("AMZ_SCOUT_ENV") or "dev").strip().lower()
+if ENV_NAME not in ("dev", "test", "prod"):
+    ENV_NAME = "dev"
+
 BASE_DIR = _resolve_base_dir()
-DATA_DIR = BASE_DIR / "data"
-LOG_DIR = BASE_DIR / "logs"
+
+if ENV_NAME == "test":
+    DATA_DIR = BASE_DIR / "data_test"
+    LOG_DIR = BASE_DIR / "logs_test"
+elif ENV_NAME == "prod":
+    # 打包后 exe 同级目录；源码运行时用独立目录，避免与 dev 混用
+    DATA_DIR = BASE_DIR / ("data" if IS_FROZEN else "data_prod")
+    LOG_DIR = BASE_DIR / ("logs" if IS_FROZEN else "logs_prod")
+else:  # dev
+    DATA_DIR = BASE_DIR / "data"
+    LOG_DIR = BASE_DIR / "logs"
+
 CONFIG_FILE = DATA_DIR / "config.json"
 
 # 打包环境下前端静态资源在释放目录里
@@ -47,6 +64,8 @@ else:
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "system": {
+        # 当前运行环境标识（dev/test/prod），只读，用于前端展示
+        "env": ENV_NAME,
         # 浏览器模式：auto（优先真实浏览器，不可用回退无头）/ cdp / headless
         "browser_mode": "auto",
         # CDP 调试端口，复用本机已登录的真实 Chrome

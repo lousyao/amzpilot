@@ -26,7 +26,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from app import __version__
-from app.api.v1 import router as api_v1_router
+from app.api.routers import api_router
 from app.core.config import BASE_DIR, LOG_DIR, WEB_DIR, config
 from app.core.database import init_db, session_scope
 from app.services import scout
@@ -85,6 +85,22 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.warning("[proxy] 代理配置失败：%s", exc)
 
     init_db()
+
+    # 默认管理员账号（首次启动创建，初始密码随机生成）
+    try:
+        from app.core.auth import ensure_default_user
+
+        result = ensure_default_user()
+        if result.get("created"):
+            logger.info("[auth] %s", result.get("message"))
+            if result.get("password"):
+                logger.info(
+                    "[auth] 初始密码: %s（同时保存在 data/initial_password.txt）",
+                    result["password"],
+                )
+    except Exception as exc:
+        logger.warning("[auth] 初始化默认用户失败：%s", exc)
+
     with session_scope() as session:
         scout.sync_categories(session)
     logger.info("[amz_scout] 数据库就绪 v%s", __version__)
@@ -128,13 +144,18 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-app.include_router(api_v1_router)
+app.include_router(api_router)
 
 # 统一异常处理：所有错误都转成 {success, message, data} 结构，
 # 前端不必为不同错误形态写不同解析逻辑
 from app.api.response import install_exception_handlers  # noqa: E402
 
 install_exception_handlers(app)
+
+# 页面与 API 的登录校验
+from app.core.auth_gate import AuthGateMiddleware  # noqa: E402
+
+app.add_middleware(AuthGateMiddleware)
 
 
 @app.get("/api/health")
@@ -158,6 +179,15 @@ def index() -> FileResponse:
     if not index_file.exists():
         raise HTTPException(status_code=500, detail="前端资源缺失")
     return FileResponse(index_file)
+
+
+@app.get("/login")
+def login_page() -> FileResponse:
+    """登录页。"""
+    page = WEB_DIR / "login.html"
+    if not page.exists():
+        raise HTTPException(status_code=500, detail="登录页资源缺失")
+    return FileResponse(page)
 
 
 @app.get("/favicon.ico")

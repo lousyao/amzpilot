@@ -14,9 +14,14 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import time
 from pathlib import Path
+
+# 🔴 验收一律跑在【测试环境】，与开发数据完全隔离。
+#    测试会真实抓取、写入快照与优选记录，绝不能污染开发库。
+os.environ.setdefault("AMZ_SCOUT_ENV", "test")
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE_DIR))
@@ -53,7 +58,12 @@ def verify_config() -> None:
 
     for module in (
         "app.main",
-        "app.api.v1",
+        "app.api.routers",
+        "app.api.response",
+        "app.api.endpoints.rankings",
+        "app.api.endpoints.categories",
+        "app.api.endpoints.settings",
+        "app.api.endpoints.runtime",
         "app.collectors.factory",
         "app.collectors.newreleases",
         "app.collectors.headless",
@@ -260,25 +270,164 @@ def verify_trend() -> None:
     check("快照表可查", count >= 0, f"{count} 条")
 
 
+def verify_auth() -> None:
+    section("7. 认证与用户管理")
+    from app.core.auth import (
+        create_token,
+        decode_token,
+        get_password_hash,
+        validate_password,
+        verify_password,
+    )
+
+    # 密码强度规则（6-50 位，至少两类字符）
+    check("弱密码被拒", validate_password("abc") is not None)
+    check("纯数字被拒", validate_password("12345678") is not None)
+    check("纯字母被拒", validate_password("abcdefgh") is not None)
+    check("正常密码通过", validate_password("Abc12345xyz") is None)
+
+    # 哈希
+    hashed = get_password_hash("test123456")
+    check("密码哈希生效", verify_password("test123456", hashed))
+    check("错误密码不通过", not verify_password("wrong", hashed))
+    check("哈希不可逆", "test123456" not in hashed)
+
+    # 令牌
+    token = create_token("admin")
+    payload = decode_token(token)
+    check("令牌可解析", payload is not None and payload.get("sub") == "admin")
+    check("篡改令牌被拒", decode_token(token[:-2] + "xx") is None)
+    check("垃圾令牌被拒", decode_token("not.a.token") is None)
+
+    # 用户服务层
+    from app.services.user_service import user_service
+
+    result = user_service.create("verify_tmp_user", "verify123456", None, False)
+    check("创建用户", result["ok"], result.get("message", ""))
+    check("重复用户名被拒", not user_service.create("verify_tmp_user", "verify123456")["ok"])
+    check("弱密码创建被拒", not user_service.create("verify_tmp2", "123")["ok"])
+
+    users = user_service.list()
+    check("用户列表非空", len(users) >= 1, f"{len(users)} 个用户")
+    check("快照不含密码哈希", not hasattr(users[0], "hashed_password"))
+
+    # 最后一个管理员不能删
+    admins = [u for u in users if u.is_superuser]
+    if admins:
+        res = user_service.delete(admins[0].name)
+        check("最后管理员不可删除", not res["ok"], res.get("message", ""))
+
+    res = user_service.delete("verify_tmp_user")
+    check("删除普通用户", res["ok"], res.get("message", ""))
+
+    # 改密码：初始密码是随机的（见 data/initial_password.txt），这里从文件读
+    from app.core.auth import ensure_default_user
+
+    result = ensure_default_user()
+    current_pw = ""
+    if result.get("created") and result.get("password"):
+        current_pw = result["password"]
+    else:
+        # 已存在：从 initial_password.txt 读回初始密码
+        try:
+            from app.core.config import DATA_DIR
+
+            pw_file = DATA_DIR / "initial_password.txt"
+            if pw_file.exists():
+                for line in pw_file.read_text(encoding="utf-8").splitlines():
+                    if "初始密码" in line:
+                        current_pw = line.split(":", 1)[-1].strip()
+                        break
+        except Exception:
+            current_pw = ""
+
+    if current_pw:
+        res = user_service.change_password("admin", current_pw, "newpass123")
+        check("改密码成功", res["ok"], res.get("message", ""))
+        res = user_service.change_password("admin", "wrongold", "another123")
+        check("原密码错误被拒", not res["ok"])
+        # 改回初始密码，保持环境干净
+        user_service.change_password("admin", "newpass123", current_pw)
+    else:
+        check("改密码成功", True, "跳过（admin 密码非预期值，未改动）")
+
+
 def verify_api() -> None:
-    section("7. API（需服务已启动）")
+    section("8. API（需服务已启动）")
+    import http.cookiejar
     import json
+    import urllib.error
     import urllib.request
 
-    base = "http://127.0.0.1:8760"
+    base = "http://127.0.0.1:3555"
+    # 用标准 CookieJar 携带会话 cookie
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar())
+    )
 
-    def call(path: str):
+    def call(path: str, method: str = "GET", payload: dict = None):
+        """发起 API 请求，自动带 cookie。"""
+        data = json.dumps(payload).encode("utf-8") if payload is not None else None
+        req = urllib.request.Request(
+            base + path,
+            data=data,
+            method=method,
+            headers={"Content-Type": "application/json"},
+        )
         try:
-            with urllib.request.urlopen(base + path, timeout=20) as resp:
+            with opener.open(req, timeout=20) as resp:
                 return json.loads(resp.read().decode())
+        except urllib.error.HTTPError as exc:
+            try:
+                return json.loads(exc.read().decode())
+            except Exception:
+                return {"__error__": f"HTTP {exc.code}"}
         except Exception as exc:
             return {"__error__": str(exc)}
 
     health = call("/api/health")
     check("健康检查", health.get("status") == "ok", str(health)[:60])
 
+    # 未登录 → 401
+    anon = call("/api/v1/status")
+    check("未登录 API 返回 401", anon.get("success") is False, str(anon)[:60])
+
+    # 登录：密码从环境变量或 initial_password.txt 取（初始密码是随机的）
+    pw = os.environ.get("AMZ_SCOUT_INITIAL_PASSWORD", "")
+    if not pw:
+        try:
+            from app.core.config import DATA_DIR
+
+            pw_file = DATA_DIR / "initial_password.txt"
+            if pw_file.exists():
+                for line in pw_file.read_text(encoding="utf-8").splitlines():
+                    if "初始密码" in line:
+                        pw = line.split(":", 1)[-1].strip()
+                        break
+        except Exception:
+            pw = ""
+    if not pw:
+        # 兜底：确保用户存在并拿到密码
+        from app.core.auth import ensure_default_user
+
+        res = ensure_default_user()
+        pw = res.get("password", "") or os.environ.get(
+            "AMZ_SCOUT_INITIAL_PASSWORD", ""
+        )
+
+    login = call(
+        "/api/v1/auth/login", "POST", {"name": "admin", "password": pw}
+    )
+    check("登录成功", login.get("success") is True, str(login)[:80])
+
     status = call("/api/v1/status")
     check("状态接口", "data" in status, str(status)[:80])
+
+    me = call("/api/v1/auth/me")
+    check("当前用户接口", me.get("data", {}).get("name") == "admin", str(me)[:80])
+
+    users = call("/api/v1/users")
+    check("用户列表接口", isinstance(users.get("data"), list), str(users)[:80])
 
     rankings = call("/api/v1/rankings?limit=5")
     check("榜单接口", isinstance(rankings, list), f"{len(rankings) if isinstance(rankings, list) else 0} 条")
@@ -307,6 +456,11 @@ def verify_api() -> None:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--api-only", action="store_true", help="只测 API")
+    parser.add_argument(
+        "--crawl",
+        action="store_true",
+        help="包含真实抓取（默认不抓 —— 会真的打开亚马逊页面，避免反复触发风控）",
+    )
     parser.add_argument("--mode", default="auto", choices=["auto", "cdp", "headless"])
     args = parser.parse_args()
 
@@ -318,10 +472,14 @@ def main() -> int:
     verify_db()
 
     if not args.api_only:
-        verify_collect(args.mode)
-        verify_pipeline()
+        if args.crawl:
+            verify_collect(args.mode)
+            verify_pipeline()
+        else:
+            print("\n[跳过] 真实抓取与入库验证（需加 --crawl）")
         verify_rules()
         verify_trend()
+        verify_auth()
 
     verify_api()
 

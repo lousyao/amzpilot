@@ -88,7 +88,7 @@ def start_tray(url: str, port: int) -> Optional[object]:
         menu_items.append(MenuItem("退出", quit_app))
 
         icon = pystray.Icon(
-            "amz-scout",
+            "amzscout",
             _make_icon(),
             "AMZ 选品库",
             menu=Menu(*menu_items),

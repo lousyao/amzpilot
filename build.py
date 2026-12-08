@@ -21,6 +21,7 @@ import os
 import sys
 import time
 import zipfile
+from typing import Optional
 import shutil
 import subprocess
 import sys
@@ -239,6 +240,38 @@ def bundle_browser() -> None:
         f.stat().st_size for f in target.rglob("*") if f.is_file()
     ) / 1024 / 1024
     print(f"内核部署完成（{size_mb:.0f} MB）")
+
+    # 额外产出一份内核 zip：作为 Release 资产，供「精简版 exe」首启自动下载
+    # （用户不需要手工解压 —— 程序自己下载并部署到 runtime/browsers/）
+    make_browser_zip()
+
+
+def make_browser_zip() -> Optional[Path]:
+    """把浏览器内核单独打成 zip，作为 Release 资产。"""
+    try:
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as p:
+            browser_path = Path(p.chromium.executable_path)
+    except Exception:
+        return None
+
+    if not browser_path.exists():
+        return None
+
+    version_dir = browser_path.parent.parent.name
+    zip_path = BASE_DIR / "browsers.zip"
+    print(f"打包内核 zip → {zip_path.name}")
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        for path in sorted(browser_path.parent.rglob("*")):
+            if path.is_file():
+                # 统一结构：<版本目录>/chrome-win64/<相对路径>
+                zf.write(
+                    path,
+                    Path(version_dir) / browser_path.parent.name / path.relative_to(browser_path.parent),
+                )
+    print(f"内核 zip 完成（{zip_path.stat().st_size / 1024 / 1024:.0f} MB）")
+    return zip_path
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="AMZ 选品库打包脚本")
     parser.add_argument(

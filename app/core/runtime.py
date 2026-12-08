@@ -103,6 +103,83 @@ def setup_playwright_path() -> Optional[Path]:
     return exe
 
 
+def bundle_browser_zip() -> Optional[Path]:
+    """把浏览器内核单独压成 zip（供「精简版 exe」首启自动下载用）。
+
+    这个 zip 只作为 Release 资产存在，**不是**用户手动处理的包 ——
+    用户下载的是整个程序目录的 zip，内核已包含在内。
+    精简版用户不需要手工解压，程序首启会自动下载并部署这个内核包。
+    """
+    try:
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as p:
+            browser_path = Path(p.chromium.executable_path)
+    except Exception:
+        return None
+
+    if not browser_path.exists():
+        return None
+
+    version_dir = browser_path.parent.parent.name  # 如 chromium-1255
+    from app.core.config import BASE_DIR
+
+    zip_path = BASE_DIR / BROWSER_ASSET_NAME
+    zip_path.parent.mkdir(parents=True, exist_ok=True)
+
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        for path in sorted(browser_path.parent.rglob("*")):
+            if path.is_file():
+                # 保留版本目录层级，解压后 Playwright 能直接识别
+                arcname = (
+                    Path(version_dir)
+                    / browser_path.parent.name
+                    / path.relative_to(browser_path.parent)
+                )
+                zf.write(path, arcname)
+    return zip_path
+
+
+def _normalize_browser_layout(target_dir: Path) -> None:
+    """把解压后的内核目录规整成统一布局。
+
+    实测 zip 内有两种结构（取决于打包时的相对路径基准）：
+    - ``<版本目录>/chrome-win64/chrome.exe``
+    - ``<版本目录>/chrome.exe``（以 chrome-win64 为基准打包时）
+
+    目标布局：``<target_dir>/<版本目录>/chrome-win64/chrome.exe``
+
+    Playwright 的 ``PLAYWRIGHT_BROWSERS_PATH`` 需要指向【包含版本目录的父目录】，
+    即 ``<target_dir>``，所以只要保证 chrome.exe 可被定位即可。
+    """
+    if not target_dir.exists():
+        return
+
+    for exe in target_dir.rglob("chrome.exe"):
+        # 已是标准布局：<版本>/chrome-win64/chrome.exe
+        if exe.parent.name == "chrome-win64":
+            return
+
+        # 结构不标准 → 规范成 <版本>/chrome-win64/chrome.exe
+        version_dir = exe.parent          # <版本目录> 或直接是内核根
+        if version_dir.parent == target_dir:
+            # 已经是 <target>/<版本>/chrome.exe，只缺 chrome-win64 这层
+            wrapper = version_dir / "chrome-win64"
+            if not wrapper.exists():
+                try:
+                    wrapper.mkdir()
+                    for item in list(version_dir.iterdir()):
+                        if item == wrapper:
+                            continue
+                        shutil.move(str(item), str(wrapper / item.name))
+                    return
+                except OSError:
+                    pass
+        return
+
+    logger.warning("[runtime] 解压后未找到 chrome.exe")
+
+
 def _asset_url(repo_slug: str) -> str:
     """内核包下载地址（GitHub Release 资产）。"""
     return (
@@ -170,6 +247,11 @@ def deploy_browser(
         return {"ok": False, "message": f"解压失败：{exc}", "path": ""}
     finally:
         tmp_zip.unlink(missing_ok=True)
+
+    # 🔴 内核包内是「<版本目录>/chrome-win64/...」结构。
+    #    但不同 Playwright 版本布局可能不同（有的直接是 chrome-win64/），
+    #    所以解压后统一规整成 runtime/browsers/<版本>/chrome-win64/...
+    _normalize_browser_layout(target_dir)
 
     exe = browser_executable()
     if exe is None:

@@ -34,11 +34,20 @@ EXTRACT_JS = r"""(()=>{
   const root = document.querySelector('#zg-right-col');
   if(!root) return {ok:false, reason:'no-root'};
 
-  // 🔴 验证码 / 机器人校验检测：命中即熔断，绝不继续加压
+  // 🔴 验证码 / 机器人校验检测：命中即熔断，绝不继续加压。
+  //    亚马逊实际出现的挑战页有多种形态，漏一个就会反复撞墙：
+  //      · /checkpoint/continue?token=...   ← 最常见，页面标题是 "Amazon Sign-In"
+  //      · Robot Check                        ← 「输入图中字符」
+  //      · api-services-support@amazon.com   ← 内部错误页
+  //      · 标题含 "Robot Check" / "automated access"
+  const curPath = location.pathname || '';
+  const curTitle = document.title || '';
   const bodyText = document.body.innerText || '';
-  const headText = (document.title || '');
-  if(/Enter the characters you see below|Robot Check|api-services-support@amazon.com/i.test(bodyText)
-     || /Robot Check/i.test(headText)){
+  if(/\/checkpoint\//i.test(curPath)
+     || /Enter the characters you see below/i.test(bodyText)
+     || /api-services-support@amazon\.com/i.test(bodyText)
+     || /Robot Check/i.test(curTitle)
+     || /automated access/i.test(curTitle)){
     return {ok:false, reason:'captcha'};
   }
 
@@ -400,6 +409,43 @@ class NewReleasesCollector:
             return False
 
     @staticmethod
+    def _is_challenge_url(handle) -> bool:
+        """判断当前页面是否是亚马逊的风控挑战页。
+
+        挑战页形态（2026-12-08 实测踩到）：
+        - ``/checkpoint/continue?token=...``  ← 标题是 "Amazon Sign-In"
+        - ``/ap/signin``
+        - 标题含 "Robot Check" / "automated access"
+
+        这类页面必须立刻熔断，不能继续轮询重试 —— 反复请求只会让风控升级。
+        """
+        try:
+            info = handle.tab.js(
+                "(()=>({p:location.pathname, t:document.title, h:location.href}))()"
+            )
+        except Exception:
+            return False
+
+        if not isinstance(info, dict):
+            return False
+
+        path = str(info.get("p") or "")
+        title = str(info.get("t") or "")
+        url = str(info.get("h") or "")
+
+        if "/checkpoint/" in path or "/checkpoint/" in url:
+            return True
+        if "/ap/signin" in path:
+            return True
+        lowered = title.lower()
+        if "robot check" in lowered or "automated access" in lowered:
+            return True
+        # 标题是 "Amazon Sign-In" 且当前不在正常榜单页
+        if "sign-in" in lowered and "/gp/" not in url:
+            return True
+        return False
+
+    @staticmethod
     def _await_panel_ready(
         handle, payload: Optional[Dict[str, Any]], interval: int, tries: int
     ) -> Optional[Dict[str, Any]]:
@@ -504,8 +550,19 @@ class NewReleasesCollector:
             # 没装插件则跳过滚动，避免无谓耗时（基础版要能在任意机器上快速跑通）。
             if isinstance(payload, dict) and payload.get("hasExtension"):
                 handle.scroll_through()
-                payload = handle.poll(
-                    EXTRACT_JS, interval=interval, max_tries=tries
+            payload = handle.poll(
+                EXTRACT_JS, interval=interval, max_tries=tries
+            )
+
+            # 🔴 挑战页检测（URL 层，比页面 JS 更早、更可靠）：
+            #    亚马逊被风控后会跳到 /checkpoint/continue?token=... 或 /ap/signin。
+            #    这类页面 JS 里可能渲染不出榜单卡片，poll 会一直失败重试 ——
+            #    那样等于反复撞墙。必须立刻识别并熔断。
+            if self._is_challenge_url(handle):
+                until = guard.trigger_cooldown("检测到亚马逊风控挑战页")
+                raise CaptchaDetected(
+                    f"检测到亚马逊风控挑战页（可能触发验证码），"
+                    f"已熔断冷却至 {until:%Y-%m-%d %H:%M}"
                 )
 
             # 插件已装但面板字段还没就绪：额外等待

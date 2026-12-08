@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>登录 · AMZ 选品库</title>
+<link rel="stylesheet" href="/static/css/app.css">
+<style>
+  .login-page {
+    min-height: 100vh;
+    display: flex; align-items: center; justify-content: center;
+    background: radial-gradient(1200px 600px at 50% -10%, #1c2430 0%, var(--bg-base) 60%);
+  }
+  .login-card {
+    width: 380px; max-width: 92vw;
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 34px 30px 26px;
+    box-shadow: var(--shadow-lg);
+  }
+  .login-logo {
+    width: 52px; height: 52px; border-radius: 13px;
+    background: linear-gradient(135deg, var(--primary), #ff6b00);
+    color: var(--text-inverse);
+    display: flex; align-items: center; justify-content: center;
+    font-weight: 800; font-size: 18px; margin: 0 auto 16px;
+  }
+  .login-title { text-align: center; font-size: 19px; font-weight: 650; }
+  .login-sub { text-align: center; font-size: 12.5px; color: var(--text-muted); margin-top: 4px; }
+  .login-form { margin-top: 24px; }
+  .login-form input {
+    width: 100%; background: var(--bg-input); color: var(--text-primary);
+    border: 1px solid var(--border); border-radius: var(--radius-sm);
+    padding: 10px 12px; font-size: 14px; font-family: inherit; outline: none;
+  }
+  .login-form input:focus { border-color: var(--primary); }
+  .login-btn {
+    width: 100%; margin-top: 14px; padding: 10px;
+    background: var(--primary); color: var(--text-inverse);
+    border: none; border-radius: var(--radius-sm);
+    font-size: 14.5px; font-weight: 650; cursor: pointer; font-family: inherit;
+  }
+  .login-btn:hover { background: var(--primary-hover); }
+  .login-btn:disabled { opacity: .55; cursor: not-allowed; }
+  .login-msg {
+    margin-top: 12px; padding: 9px 12px; border-radius: var(--radius-sm);
+    font-size: 13px; display: none; text-align: center;
+  }
+  .login-msg.err { background: var(--danger-dim); color: var(--danger); display: block; }
+  .login-tip {
+    margin-top: 18px; padding: 10px 12px;
+    background: var(--warning-dim); border-radius: var(--radius-sm);
+    font-size: 12.5px; color: var(--warning); line-height: 1.6;
+  }
+  .login-tip code {
+    background: rgba(0,0,0,.25); padding: 1px 5px; border-radius: 3px;
+    font-family: ui-monospace, Consolas, monospace;
+  }
+</style>
+</head>
+<body>
+<div class="login-page">
+  <div class="login-card">
+    <div class="login-logo">AMZ</div>
+    <div class="login-title">AMZ 选品库</div>
+    <div class="login-sub">Amazon New Releases 榜单选品系统</div>
+
+    <form class="login-form" id="login-form">
+      <input id="username" type="text" placeholder="用户名" autocomplete="username" autofocus>
+      <input id="password" type="password" placeholder="密码" autocomplete="current-password" style="margin-top:10px">
+      <button class="login-btn" type="submit" id="login-btn">登 录</button>
+      <div class="login-msg" id="login-msg"></div>
+    </form>
+
+    <div class="login-tip" id="login-tip" style="display:none">
+      默认用户名为 <code>admin</code>。初始密码见程序目录下的
+      <code>data/initial_password.txt</code>，登录后请在「我的账户」页修改。
+    </div>
+  </div>
+</div>
+
+<script>
+const API = '/api/v1';
+
+async function api(path, options = {}) {
+  const res = await fetch(API + path, {
+    headers: { 'Content-Type': 'application/json' },
+    ...options,
+  });
+  const data = await res.json().catch(() => ({ success: false, message: '响应解析失败' }));
+  if (!res.ok || data.success === false) {
+    throw new Error(data.message || data.detail || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+function showMsg(text, isErr = true) {
+  const el = document.getElementById('login-msg');
+  el.textContent = text;
+  el.className = 'login-msg' + (isErr ? ' err' : '');
+}
+
+document.getElementById('login-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const btn = document.getElementById('login-btn');
+  const name = document.getElementById('username').value.trim();
+  const password = document.getElementById('password').value;
+  if (!name || !password) { showMsg('请输入用户名和密码'); return; }
+
+  btn.disabled = true;
+  btn.textContent = '登录中…';
+  try {
+    await api('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ name, password }),
+    });
+    location.href = '/';
+  } catch (err) {
+    showMsg(err.message || '登录失败');
+    btn.disabled = false;
+    btn.textContent = '登 录';
+  }
+});
+
+// 检查是否仍在用默认密码 → 给出提示
+api('/auth/setup').then((r) => {
+  const d = r.data || {};
+  if (d.is_default_password) {
+    document.getElementById('login-tip').style.display = '';
+  }
+}).catch(() => {});
+</script>
+</body>
+</html>

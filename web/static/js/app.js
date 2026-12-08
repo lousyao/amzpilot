@@ -26,12 +26,22 @@ async function api(path, options = {}) {
     headers: { 'Content-Type': 'application/json' },
     ...options,
   });
+  // 🔴 401 = 登录过期 → 直接跳登录页，不弹错误提示
+  if (res.status === 401) {
+    location.href = '/login';
+    throw new Error('登录已过期');
+  }
   if (!res.ok) {
     let detail = res.statusText;
-    try { detail = (await res.json()).detail || detail; } catch (e) { /* 非 JSON 响应 */ }
+    try { detail = (await res.json()).detail || (await res.json()).message || detail; }
+    catch (e) { /* 非 JSON 响应 */ }
     throw new Error(detail);
   }
-  return res.json();
+  const data = await res.json().catch(() => ({ success: true }));
+  if (data && data.success === false && data.message) {
+    throw new Error(data.message);
+  }
+  return data;
 }
 
 function fmtNum(v) {
@@ -87,6 +97,8 @@ const VIEWS = {
   rules: { title: '筛选规则', desc: '配置硬性门槛与加权评分维度', filter: false },
   system: { title: '系统参数', desc: '抓取节奏、风控与调度设置', filter: false },
   runs: { title: '运行记录', desc: '历次采集任务的结果与统计', filter: false },
+  account: { title: '我的账户', desc: '账户信息与密码修改', filter: false },
+  users: { title: '用户管理', desc: '本地用户账号管理（仅管理员）', filter: false },
 };
 
 function switchView(view) {
@@ -108,6 +120,8 @@ async function loadView() {
   else if (v === 'system') await loadSystemForm();
   else if (v === 'runs') await loadRuns();
   else if (v === 'trends') await loadTrends();
+  else if (v === 'account') await loadAccount();
+  else if (v === 'users') await loadUsers();
 }
 
 /* ============================ 榜单 ============================ */
@@ -689,6 +703,148 @@ async function loadTrends() {
   } finally { showLoading(false); }
 }
 
+/* ============================ 账户 ============================ */
+
+async function loadAccount() {
+  showLoading(true);
+  try {
+    const res = await api('/auth/me');
+    const u = res.data || {};
+    const warn = u.is_default_password
+      ? `<div class="login-msg err" style="display:block;margin:0 0 14px">
+           当前仍在使用初始密码，请立即修改。</div>`
+      : '';
+    $('#card-grid').innerHTML = `
+      <div style="grid-column:1/-1;max-width:560px">
+        ${warn}
+        <div class="section-title">账户信息</div>
+        <div class="kv-grid" style="margin-bottom:18px">
+          <div class="kv"><div class="kv-label">用户名</div><div class="kv-value">${esc(u.name || '—')}</div></div>
+          <div class="kv"><div class="kv-label">角色</div><div class="kv-value">${u.is_superuser ? '管理员' : '普通用户'}</div></div>
+          <div class="kv"><div class="kv-label">状态</div><div class="kv-value">${u.is_active ? '启用' : '停用'}</div></div>
+          <div class="kv"><div class="kv-label">最后登录</div><div class="kv-value" style="font-size:12.5px">${u.last_login_at ? fmtTime(u.last_login_at) : '—'}</div></div>
+        </div>
+        <div class="section-title">修改密码</div>
+        <div class="form-row"><label>原密码</label><input id="pw-old" type="password" autocomplete="current-password"></div>
+        <div class="form-row"><label>新密码</label><input id="pw-new" type="password" autocomplete="new-password">
+          <div class="form-hint">6-50 位，需包含字母、数字、特殊字符中的至少两类</div></div>
+        <div class="form-row"><label>确认新密码</label><input id="pw-new2" type="password" autocomplete="new-password"></div>
+        <div class="form-actions">
+          <button class="btn btn-primary" onclick="submitPassword()">保存新密码</button>
+        </div>
+      </div>`;
+  } catch (e) {
+    toast('加载账户信息失败：' + e.message, 'error');
+  } finally { showLoading(false); }
+}
+
+async function submitPassword() {
+  const oldPw = $('#pw-old').value;
+  const newPw = $('#pw-new').value;
+  const newPw2 = $('#pw-new2').value;
+  if (!oldPw || !newPw) { toast('请填写完整', 'warn'); return; }
+  if (newPw !== newPw2) { toast('两次输入的新密码不一致', 'warn'); return; }
+  try {
+    const res = await api('/auth/password', {
+      method: 'POST',
+      body: JSON.stringify({ old_password: oldPw, new_password: newPw }),
+    });
+    toast(res.message || '密码已修改', 'success');
+    loadAccount();
+  } catch (e) {
+    toast(e.message || '修改失败', 'error');
+  }
+}
+
+async function loadUsers() {
+  showLoading(true);
+  try {
+    const res = await api('/users');
+    const users = res.data || [];
+    $('#card-grid').innerHTML = `
+      <div style="grid-column:1/-1">
+        <div class="table-wrap"><table class="data">
+          <thead><tr><th>用户名</th><th>角色</th><th>状态</th><th>默认密码</th><th>最后登录</th><th>操作</th></tr></thead>
+          <tbody>${users.map((u) => `
+            <tr>
+              <td><strong>${esc(u.name)}</strong>${u.email ? `<div class="asin-text">${esc(u.email)}</div>` : ''}</td>
+              <td><span class="tag ${u.is_superuser ? 'info' : 'idle'}">${u.is_superuser ? '管理员' : '普通用户'}</span></td>
+              <td><span class="tag ${u.is_active ? 'ok' : 'fail'}">${u.is_active ? '启用' : '停用'}</span></td>
+              <td>${u.is_default_password ? '<span class="tag warn">是</span>' : '—'}</td>
+              <td style="font-size:12px">${u.last_login_at ? fmtTime(u.last_login_at) : '—'}</td>
+              <td>
+                <button class="btn btn-sm" onclick="toggleUser('${esc(u.name)}', ${!u.is_active})">${u.is_active ? '停用' : '启用'}</button>
+                <button class="btn btn-sm btn-ghost" onclick="removeUser('${esc(u.name)}')">删除</button>
+              </td>
+            </tr>`).join('')}</tbody>
+        </table></div>
+        <div class="form-actions">
+          <button class="btn btn-primary" onclick="showAddUser()">+ 添加用户</button>
+        </div>
+      </div>`;
+  } catch (e) {
+    toast('加载用户列表失败：' + e.message, 'error');
+  } finally { showLoading(false); }
+}
+
+function showAddUser() {
+  openModal('添加用户', `
+    <div class="form-row"><label>用户名</label><input id="nu-name"></div>
+    <div class="form-row"><label>密码</label><input id="nu-password" type="password">
+      <div class="form-hint">6-50 位，需包含字母、数字、特殊字符中的至少两类</div></div>
+    <div class="form-row"><label>邮箱（可选）</label><input id="nu-email"></div>
+    <div class="form-row"><label style="display:flex;align-items:center;gap:7px;cursor:pointer">
+      <input type="checkbox" id="nu-super" style="width:auto"> 设为管理员</label></div>
+    <div class="form-actions">
+      <button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn btn-primary" onclick="addUser()">创建</button>
+    </div>`);
+}
+
+async function addUser() {
+  const name = $('#nu-name').value.trim();
+  const password = $('#nu-password').value;
+  if (!name || !password) { toast('请填写用户名和密码', 'warn'); return; }
+  try {
+    const res = await api('/users', {
+      method: 'POST',
+      body: JSON.stringify({
+        name, password,
+        email: $('#nu-email').value.trim() || null,
+        is_superuser: $('#nu-super').checked,
+      }),
+    });
+    toast(res.message || '已创建', 'success');
+    closeModal();
+    loadUsers();
+  } catch (e) { toast(e.message || '创建失败', 'error'); }
+}
+
+async function toggleUser(name, active) {
+  try {
+    await api(`/users/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ is_active: active }),
+    });
+    toast('已更新', 'success');
+    loadUsers();
+  } catch (e) { toast(e.message || '操作失败', 'error'); }
+}
+
+async function removeUser(name) {
+  if (!confirm(`确认删除用户「${name}」？`)) return;
+  try {
+    const res = await api(`/users/${encodeURIComponent(name)}`, { method: 'DELETE' });
+    toast(res.message || '已删除', 'success');
+    loadUsers();
+  } catch (e) { toast(e.message || '删除失败', 'error'); }
+}
+
+async function doLogout() {
+  try { await api('/auth/logout', { method: 'POST' }); } catch (e) { /* 忽略 */ }
+  location.href = '/login';
+}
+
 /* ============================ 更新 ============================ */
 
 async function checkUpdate() {
@@ -795,6 +951,7 @@ function init() {
 
   $('#btn-refresh').addEventListener('click', () => loadView());
   $('#btn-update').addEventListener('click', checkUpdate);
+  $('#btn-logout').addEventListener('click', doLogout);
   $('#btn-apply').addEventListener('click', () => applyFilters());
   $('#btn-reset').addEventListener('click', () => {
     ['#f-price-min', '#f-price-max', '#f-rating', '#f-sales', '#f-days', '#f-search'].forEach((s) => { $(s).value = ''; });

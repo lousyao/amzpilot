@@ -1,6 +1,11 @@
 # ---------- 数据与日志（运行时生成，不入库）----------
+# dev / test / prod 三套环境目录，全部排除
 data/
+data_test/
+data_prod/
 logs/
+logs_test/
+logs_prod/
 *.db
 *.db-wal
 *.db-shm
@@ -16,6 +21,8 @@ dist_old_*/
 
 # ---------- 浏览器内核 ----------
 browsers/
+browsers.zip
+*.zip
 
 # 🔴 敏感信息：绝对不入库
 # .env / .env.*  常放 API Key、Token

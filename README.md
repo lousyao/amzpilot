@@ -260,7 +260,7 @@ schtasks /create /tn "AMZ选品库" /tr "D:\AMZScout\AMZScout.exe" /sc onlogon
 
 ## 发布到 GitHub
 
-仓库：<https://github.com/lousyao/amz-scout>
+仓库：<https://github.com/lousyao/amzscout>
 
 ```bash
 git add -A

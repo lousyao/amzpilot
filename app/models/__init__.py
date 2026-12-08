@@ -18,6 +18,7 @@ from datetime import datetime
 from typing import Optional
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     DateTime,
     Float,
@@ -141,6 +142,34 @@ class Run(Base):
     items_total: Mapped[int] = mapped_column(Integer, default=0)
     message: Mapped[str] = mapped_column(Text, default="")
     stats_json: Mapped[str] = mapped_column(Text, default="")
+
+
+class User(Base):
+    """本地用户。
+
+    字段命名与主流做法保持一致（用户名 / 加密密码 / 启用状态 / 超级管理员 /
+    头像 / 权限 / 个性化设置），便于后续扩展多用户与权限分级。
+    """
+
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    email: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    hashed_password: Mapped[str] = mapped_column(String(255), default="")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    is_superuser: Mapped[bool] = mapped_column(Boolean, default=False)
+    avatar: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    # 权限（JSON）与个性化设置（JSON）
+    permissions: Mapped[dict] = mapped_column(JSON, default=dict)
+    settings: Mapped[dict] = mapped_column(JSON, default=dict)
+    # 是否仍在使用初始密码（首次登录后应提示修改）
+    is_default_password: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+    password_changed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime, nullable=True
+    )
+    last_login_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
 
 class Selection(Base):

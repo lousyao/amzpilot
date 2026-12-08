@@ -25,7 +25,7 @@ from typing import Any, Dict, Optional
 from app.core.config import BASE_DIR, config
 
 GITHUB_API = "https://api.github.com"
-REPO_SLUG = "lousyao/amz-scout"  # 仓库地址，发布后按实际情况调整
+REPO_SLUG = "lousyao/amzscout"  # 仓库地址（owner/repo）
 RELEASES_URL = f"{GITHUB_API}/repos/{REPO_SLUG}/releases/latest"
 
 
@@ -97,7 +97,7 @@ def check_update(timeout: int = 15) -> UpdateInfo:
             follow_redirects=True,
             headers={
                 "Accept": "application/vnd.github+json",
-                "User-Agent": "amz-scout",
+                "User-Agent": "amzscout",
             },
         )
         if resp.status_code != 200:

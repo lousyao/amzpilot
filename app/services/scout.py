@@ -163,7 +163,7 @@ def select_products(
     products = list(session.execute(stmt).scalars())
     products.sort(key=lambda p: (p.rank if p.rank is not None else 10**6))
 
-    items: List[Dict[str, Any]] = [_product_to_dict(p) for p in products]
+    items: List[Dict[str, Any]] = [product_to_dict(p) for p in products]
 
     # 趋势：需要快照历史
     threshold = int(rules.get("rank_rise_threshold") or 3)
@@ -223,7 +223,7 @@ def select_products(
     return {"items": out_items, "rejected": rejected_out, "stats": stats}
 
 
-def _product_to_dict(p: Product) -> Dict[str, Any]:
+def product_to_dict(p: Product) -> Dict[str, Any]:
     """ORM 对象转字典。"""
     return {
         "asin": p.asin,
