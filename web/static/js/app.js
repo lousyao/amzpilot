@@ -141,6 +141,8 @@ async function loadView() {
   else if (v === 'browser') await loadBrowser();
   else if (v === 'watchlist') await loadWatchlist();
   else if (v === 'dashboard') await loadDashboard();
+  else if (v === 'logs') await loadLogs();
+  else if (typeof disconnectLogStream === 'function') disconnectLogStream();
 }
 
 /* ============================ 榜单 ============================ */
@@ -1027,6 +1029,11 @@ function init() {
     if (bar) bar.style.display = 'none';
   });
   $('#watch-refresh')?.addEventListener('click', () => loadWatchlist());
+  $('#log-copy')?.addEventListener('click', copyLogs);
+  $('#log-clear')?.addEventListener('click', clearLogs);
+  $('#log-level-filter')?.addEventListener('change', () => renderLogs());
+  $('#log-keyword')?.addEventListener('input', () => renderLogs());
+  $('#log-follow')?.addEventListener('change', () => renderLogs());
   $('#watch-keyword')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') loadWatchlist(); });
   $('#watch-status')?.addEventListener('change', () => loadWatchlist());
   $('#watch-source')?.addEventListener('change', () => loadWatchlist());
@@ -1072,6 +1079,12 @@ function init() {
       sel.appendChild(opt);
     });
   }).catch(() => { /* 下拉失败不影响主流程 */ });
+
+  // 读取会话令牌（SSE 用：EventSource 无法自定义请求头）
+  try {
+    const m = document.cookie.match(/(?:^|;\s*)amzpilot_token=([^;]+)/);
+    if (m) state.token = decodeURIComponent(m[1]);
+  } catch (e) { /* 忽略 */ }
 
   refreshStatus();
   setInterval(refreshStatus, 15000);

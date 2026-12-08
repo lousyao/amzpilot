@@ -90,9 +90,9 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "us_zipcode": "10001",
         # 代理：system=跟随 Windows 系统代理 / http=手动 / 空=关闭
         #    git 不读系统代理，程序会自动写进 git 全局配置
-        "proxy_type": "system",
-        "proxy_host": "",
-        "proxy_port": 0,
+        "proxy_type": "http",
+        "proxy_host": "192.168.0.55",
+        "proxy_port": 7897,
         # 初始管理员密码（仅首次创建用户时使用，之后在「我的账户」页修改）
         # 可用环境变量 AMZ_SCOUT_INITIAL_PASSWORD 覆盖
         "initial_password": "amzpilot",

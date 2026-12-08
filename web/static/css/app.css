@@ -676,3 +676,53 @@ table.data tr:hover td { background: var(--bg-panel); }
 }
 .challenge-icon { color: var(--warning); font-size: 15px; }
 .challenge-text { flex: 1; font-size: 13px; color: var(--warning); }
+
+/* ============================ 运行日志面板 ============================ */
+
+.log-toolbar {
+  display: flex; align-items: center; gap: 10px;
+  padding: 9px 20px; border-bottom: 1px solid var(--border);
+  background: var(--bg-base); flex-wrap: wrap;
+}
+.log-toolbar select, .log-toolbar input[type="text"] {
+  background: var(--bg-input); color: var(--text-primary);
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  padding: 5px 9px; font-size: 12.5px; font-family: inherit; outline: none;
+}
+.log-toolbar input[type="text"] { min-width: 170px; }
+.log-toolbar .spacer { flex: 1; }
+.log-check {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: 12.5px; color: var(--text-secondary); cursor: pointer;
+}
+.log-check input { width: auto; margin: 0; }
+
+.log-panel {
+  grid-column: 1 / -1;
+  background: #0d1117;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+  font-family: ui-monospace, Consolas, "Courier New", monospace;
+  font-size: 12px;
+  line-height: 1.65;
+  height: calc(100vh - 260px);
+  min-height: 320px;
+  overflow-y: auto;
+  overflow-x: auto;
+}
+.log-line { display: flex; gap: 9px; white-space: pre-wrap; word-break: break-word; padding: 1px 0; }
+.log-line .lt { color: #484f58; flex-shrink: 0; }
+.log-line .lv { flex-shrink: 0; width: 44px; font-weight: 600; }
+.log-line .lm { flex: 1; }
+
+.log-line.lv-info .lv { color: #6e7681; }
+.log-line.lv-info .lm { color: #b9c0c8; }
+.log-line.lv-warn .lv { color: #d29922; }
+.log-line.lv-warn .lm { color: #e3b341; }
+.log-line.lv-error .lv { color: #f85149; }
+.log-line.lv-error .lm { color: #ff7b72; }
+.log-line.lv-debug .lv { color: #484f58; }
+.log-line.lv-debug .lm { color: #6e7681; }
+
+.log-empty { color: #484f58; text-align: center; padding: 40px 0; }

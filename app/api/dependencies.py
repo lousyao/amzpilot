@@ -20,21 +20,31 @@ HEADER_NAME = "authorization"
 
 
 def _extract_token(request: Request) -> Optional[str]:
-    """从请求中提取令牌。"""
+    """从请求中提取令牌。
+
+    来源优先级：Cookie → Authorization 头 → ``?token=`` 查询参数。
+
+    🔴 查询参数这一路是给 EventSource 用的 —— 浏览器原生 SSE 客户端
+       不能自定义请求头，只能把令牌放在 URL 上。
+    """
     token = request.cookies.get(TOKEN_COOKIE)
     if token:
         return token
     auth = request.headers.get(HEADER_NAME, "")
     if auth.lower().startswith("bearer "):
         return auth[7:].strip()
+    query_token = request.query_params.get("token")
+    if query_token:
+        return query_token.strip()
     return None
 
 
 def get_current_user(request: Request) -> Dict[str, Any]:
     """FastAPI 依赖：校验登录态，未登录抛 401。
 
-    Returns:
-        用户信息字典（含 name / is_superuser）。
+    🔴 EventSource（浏览器原生 SSE 客户端）**无法自定义请求头**，
+       只能通过 URL 查询参数携带凭据。因此这里额外接受 ``?token=``，
+       供「运行日志」等 SSE 场景使用（与成熟实现的做法一致）。
     """
     token = _extract_token(request)
     if not token:

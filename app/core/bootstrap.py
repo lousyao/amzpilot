@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import tarfile
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,8 +39,11 @@ STATE_FILE = RUNTIME_DIR / "state.json"
 
 # 便携版 Python（独立构建，解压即用，不污染系统）
 PYTHON_STANDALONE = (
+    # 便携版 Python（python-build-standalone 官方发行版）。
+    # ⚠️ 地址含具体版本号：换版本后需同步更新（用 GitHub API 查
+    #    releases/latest 的资产名可拿到新地址）。格式是 tar.gz，不是 zip。
     "https://github.com/astral-sh/python-build-standalone/releases/download/"
-    "20260814/cpython-3.12.10+20260814-x86_64-pc-windows-msvc-install_only.zip"
+    "20261201/cpython-3.12.16+20261201-x86_64-pc-windows-msvc-install_only.tar.gz"
 )
 
 # 本项目后端程序包（GitHub Release 资产）

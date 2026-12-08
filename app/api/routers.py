@@ -14,6 +14,7 @@ from app.api.endpoints import (
     auth,
     browser,
     categories,
+    logging,
     rankings,
     runtime,
     settings,
@@ -40,6 +41,7 @@ ROUTER_SPECS: list[RouterSpec] = [
     RouterSpec(watchlist.router, "", ["watchlist"]),
     RouterSpec(browser.router, "", ["browser"]),
     RouterSpec(sites.router, "", ["sites"]),
+    RouterSpec(logging.router, "", ["logging"]),
 ]
 
 

@@ -33,9 +33,7 @@ namespace AmzPilot
         public const string CurrentVersion = "1.1.0";
 
         // 便携版 Python（独立构建，目标机无需安装 Python）
-        private const string PythonUrl =
-            "https://github.com/astral-sh/python-build-standalone/releases/download/" +
-            "20260814/cpython-3.12.10+20260814-x86_64-pc-windows-msvc-install_only.zip";
+        private const string PythonUrl = Downloader.PythonUrl;
 
         private static readonly HttpClient Http = new HttpClient
         {
@@ -112,10 +110,11 @@ namespace AmzPilot
                 if (force || FindPython() == null)
                 {
                     steps.Add("下载便携版 Python 运行时…");
-                    var pyZip = Path.Combine(RuntimeDir, "python.zip");
-                    Download(PythonUrl, pyZip, (d, t) => progress?.Invoke("python", d, t));
-                    ExtractZip(pyZip, PythonDir);
-                    SafeDelete(pyZip);
+                    var pyArchive = Path.Combine(RuntimeDir, "python.tar.gz");
+                    Downloader.DownloadFile(PythonUrl, pyArchive, Downloader.BuildProxyUrl());
+                    steps.Add("解压便携版 Python…");
+                    Downloader.ExtractTarGz(pyArchive, PythonDir, RuntimeDir);
+                    SafeDelete(pyArchive);
                     if (FindPython() == null)
                     {
                         steps.Add("便携版 Python 解压失败");
@@ -130,8 +129,8 @@ namespace AmzPilot
                     steps.Add("下载后端程序包…");
                     var url = $"https://github.com/{RepoSlug}/releases/download/latest/{BackendAsset}";
                     var beZip = Path.Combine(RuntimeDir, BackendAsset);
-                    Download(url, beZip, (d, t) => progress?.Invoke("backend", d, t));
-                    ExtractZip(beZip, BackendDir);
+                    Downloader.DownloadFile(url, beZip, Downloader.BuildProxyUrl());
+                    Downloader.ExtractZip(beZip, BackendDir);
                     SafeDelete(beZip);
                     if (FindBackendEntry() == null)
                     {
@@ -149,8 +148,8 @@ namespace AmzPilot
                     var brZip = Path.Combine(RuntimeDir, BrowserAsset);
                     try
                     {
-                        Download(url, brZip, (d, t) => progress?.Invoke("browser", d, t));
-                        ExtractZip(brZip, BrowserDir);
+                        Downloader.DownloadFile(url, brZip, Downloader.BuildProxyUrl());
+                        Downloader.ExtractZip(brZip, BrowserDir);
                         SafeDelete(brZip);
                         steps.Add("浏览器内核就绪");
                     }

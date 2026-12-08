@@ -90,6 +90,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     init_db()
 
+    # 日志桥：把后端日志转发到前端「日志」面板（SSE 实时推送）
+    try:
+        from app.core.log_buffer import install_log_bridge
+
+        install_log_bridge()
+    except Exception as exc:
+        logger.warning("[log] 日志桥安装失败：%s", exc)
+
     # 默认管理员账号（首次启动创建，初始密码随机生成）
     try:
         from app.core.auth import ensure_default_user

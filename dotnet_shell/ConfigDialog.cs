@@ -208,6 +208,20 @@ namespace AmzPilot
             return new Dictionary<string, object>();
         }
 
+        /// <summary>按 key 直接读取 system 段的值（供下载器等非 UI 组件使用）。</summary>
+        public static string GetString(string key, string fallback = null)
+        {
+            return GetString(GetSystemSection(), key, fallback ?? "");
+        }
+
+        /// <summary>按 key 直接读取 system 段的整数值。</summary>
+        public static int GetInt(string key, int fallback = 0)
+        {
+            string raw = GetString(GetSystemSection(), key, "");
+            int v;
+            return int.TryParse(raw, out v) ? v : fallback;
+        }
+
         public static string GetString(Dictionary<string, object> section, string key, string fallback)
         {
             if (section != null && section.TryGetValue(key, out var v) && v != null)
