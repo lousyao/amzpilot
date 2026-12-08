@@ -60,6 +60,14 @@ export function getNavMenus(): NavMenu[] {
       admin: false,
     },
     {
+      title: 'FBA 成本计算',
+      icon: 'mdi-calculator',
+      iconColor: 'warning',
+      to: '/fba',
+      header: '组织',
+      admin: false,
+    },
+    {
       title: '采集类目',
       icon: 'mdi-format-list-checks',
       iconColor: 'secondary',

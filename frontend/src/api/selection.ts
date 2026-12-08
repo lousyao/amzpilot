@@ -322,3 +322,18 @@ export function fetchLogs(limit = 200): Promise<any[]> {
 export function clearLogs(): Promise<any> {
   return apiPost('/logging/clear')
 }
+
+
+/** FBA 费用预估（US 站 2026 费率）。 */
+export function estimateFba(payload: {
+  length_in: number
+  width_in: number
+  height_in: number
+  weight_lb: number
+  price?: number | null
+  is_peak?: boolean
+  purchase_cost?: number | null
+  freight?: number | null
+}): Promise<Record<string, any>> {
+  return apiPost('/fba/estimate', payload)
+}

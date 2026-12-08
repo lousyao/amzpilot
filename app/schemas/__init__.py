@@ -79,6 +79,25 @@ class ProductOut(BaseModel):
     trend: Optional[str] = None
     trend_points: Optional[List[Dict[str, Any]]] = None
     gross_margin: Optional[float] = None
+    # FBA 成本字段
+    package_dimensions: Optional[str] = ""
+    package_weight_lb: Optional[float] = None
+    purchase_cost: Optional[float] = None
+    freight_cost: Optional[float] = None
+    fba_estimate: Optional[Dict[str, Any]] = None
+
+
+class FbaEstimateRequest(BaseModel):
+    """FBA 费用预估请求。"""
+
+    length_in: float = Field(gt=0, description="包装长（英寸）")
+    width_in: float = Field(gt=0, description="包装宽（英寸）")
+    height_in: float = Field(gt=0, description="包装高（英寸）")
+    weight_lb: float = Field(gt=0, description="实重（磅）")
+    price: Optional[float] = Field(None, ge=0, description="售价（低价判定用）")
+    is_peak: bool = Field(False, description="是否旺季")
+    purchase_cost: Optional[float] = Field(None, ge=0, description="采购价")
+    freight: Optional[float] = Field(None, ge=0, description="头程分摊")
 
 
 class RulesOut(BaseModel):

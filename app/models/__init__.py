@@ -119,6 +119,16 @@ class Product(Base):
     date_first_available: Mapped[str] = mapped_column(String(64), default="")
     features_json: Mapped[str] = mapped_column(Text, default="")   # JSON：卖点
     detail_json: Mapped[str] = mapped_column(Text, default="")      # JSON：详情表
+
+    # ---- FBA 成本计算字段（2026-12-09 新增）----
+    # 🔴 FBA 按【包装尺寸】计费，不是本体尺寸 —— 这些字段来自详情页的 Package Dimensions。
+    package_length_in: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    package_width_in: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    package_height_in: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    package_weight_lb: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    purchase_cost: Mapped[Optional[float]] = mapped_column(Float, nullable=True)  # 采购价（1688 匹配）
+    freight_cost: Mapped[Optional[float]] = mapped_column(Float, nullable=True)   # 头程分摊
+
     # 最近一次「浏览商品」采集到该商品的时间（与榜单采集区分）
     browsed_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime, nullable=True, index=True
