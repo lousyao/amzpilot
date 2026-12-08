@@ -11,7 +11,7 @@ using System.Web.Script.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AMZScout
+namespace AmzPilot
 {
     /// <summary>
     /// 运行环境与服务控制。
@@ -25,8 +25,8 @@ namespace AMZScout
     /// </summary>
     internal static class Runtime
     {
-        public const string RepoSlug = "lousyao/amzscout";
-        public const string BackendAsset = "AMZScout-backend.zip";
+        public const string RepoSlug = "lousyao/amzpilot";
+        public const string BackendAsset = "AmzPilot-backend.zip";
         public const string BrowserAsset = "browsers.zip";
         public const int ApiPort = 3556;
         public const int ProxyPort = 3555;
@@ -42,9 +42,18 @@ namespace AMZScout
             Timeout = TimeSpan.FromMinutes(20),
             DefaultRequestHeaders =
             {
-                { "User-Agent", "amzscout" },
+                { "User-Agent", "amzpilot" },
             },
         };
+
+        // 🔴 Win10 上首次 TLS 握手可能很慢，且默认连接池在目标机被改小过，
+        //    显式放大连接数，避免大文件下载（内核 200MB+）频繁重连。
+        static Runtime()
+        {
+            ServicePointManager.DefaultConnectionLimit = 32;
+            ServicePointManager.SecurityProtocol =
+                SecurityProtocolType.Tls12 | SecurityProtocolType.Tls11 | SecurityProtocolType.Tls;
+        }
 
         public static string BaseDir =>
             AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
@@ -72,7 +81,7 @@ namespace AMZScout
 
         public static string FindBackendEntry()
         {
-            var entry = Path.Combine(BackendDir, "amz_scout_backend.py");
+            var entry = Path.Combine(BackendDir, "amzpilot_backend.py");
             return File.Exists(entry) ? entry : null;
         }
 
@@ -265,7 +274,36 @@ namespace AMZScout
             }
         }
 
-        /// <summary>查询服务状态。</summary>
+        /// <summary>异步查询服务状态（UI 线程绝不能同步等网络）。</summary>
+        public static async Task<(bool running, string error, string detail)> QueryStatusAsync()
+        {
+            try
+            {
+                using (var client = new HttpClient { Timeout = TimeSpan.FromSeconds(3) })
+                {
+                    var resp = await client.GetAsync(
+                        $"http://127.0.0.1:{ApiPort}/api/v1/status");
+                    if (!resp.IsSuccessStatusCode) return (false, null, "后端未启动");
+
+                    var json = await resp.Content.ReadAsStringAsync();
+                    var root = JsonNodeHelper.ParseObject(json);
+                    var data = JsonNodeHelper.GetSection(root, "data");
+                    bool running = JsonNodeHelper.GetBool(data, "running");
+                    string error = JsonNodeHelper.GetString(data, "last_error");
+                    var guard = JsonNodeHelper.GetSection(data, "guard");
+                    int used = JsonNodeHelper.GetInt(guard, "daily_used");
+                    int budget = JsonNodeHelper.GetInt(guard, "daily_budget");
+                    string detail = budget > 0 ? $"今日配额 {used}/{budget}" : "";
+                    return (running, error, detail);
+                }
+            }
+            catch
+            {
+                return (false, null, "后端未启动");
+            }
+        }
+
+        /// <summary>查询服务状态（同步版本，仅供命令行模式使用）。</summary>
         public static (bool running, string error, string detail) QueryStatus()
         {
             try

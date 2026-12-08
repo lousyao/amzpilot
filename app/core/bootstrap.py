@@ -43,7 +43,7 @@ PYTHON_STANDALONE = (
 )
 
 # 本项目后端程序包（GitHub Release 资产）
-BACKEND_ASSET = "AMZScout-backend.zip"
+BACKEND_ASSET = "AmzPilot-backend.zip"
 BROWSER_ASSET = "browsers.zip"
 
 
@@ -80,7 +80,7 @@ def _save_state(data: Dict[str, object]) -> None:
 
 def is_ready() -> bool:
     """运行环境是否已就绪（后端 + Python 都在）。"""
-    return bool(_python_exe()) and (BACKEND_DIR / "amz_scout_backend.py").exists()
+    return bool(_python_exe()) and (BACKEND_DIR / "amzpilot_backend.py").exists()
 
 
 def _python_exe() -> Optional[Path]:
@@ -104,7 +104,7 @@ def python_exe() -> Optional[Path]:
 
 def backend_entry() -> Optional[Path]:
     """后端入口脚本路径。"""
-    entry = BACKEND_DIR / "amz_scout_backend.py"
+    entry = BACKEND_DIR / "amzpilot_backend.py"
     return entry if entry.exists() else None
 
 
@@ -121,7 +121,7 @@ def _download(
     tmp = dest.with_suffix(dest.suffix + ".part")
 
     with httpx.stream(
-        "GET", url, timeout=timeout, follow_redirects=True, headers={"User-Agent": "amzscout"}
+        "GET", url, timeout=timeout, follow_redirects=True, headers={"User-Agent": "amzpilot"}
     ) as resp:
         resp.raise_for_status()
         total = int(resp.headers.get("content-length", 0) or 0)

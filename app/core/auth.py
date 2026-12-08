@@ -8,7 +8,7 @@
 - 令牌支持 Cookie 与 Authorization 头两种携带方式
 - 默认管理员账号，首次登录后应修改密码（``is_default_password`` 标记）
 
-默认账号：admin / amzscout
+默认账号：admin / amzpilot
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ import bcrypt
 
 # 默认管理员
 DEFAULT_USERNAME = "admin"
-DEFAULT_PASSWORD = "amzscout"
+DEFAULT_PASSWORD = "amzpilot"
 
 # 🔴 初始密码不硬编码在源码里：仓库是公开的，硬编码密码等于公开密码。
 #    优先级：
@@ -35,7 +35,7 @@ DEFAULT_PASSWORD = "amzscout"
 #      2. 配置项 system.initial_password
 #      3. data/config.json 里的 initial_password
 #    都取不到时用内置默认值（仅本机首次初始化）。
-DEFAULT_PASSWORD_ENV = "AMZ_SCOUT_INITIAL_PASSWORD"
+DEFAULT_PASSWORD_ENV = "AMZPILOT_INITIAL_PASSWORD"
 DEFAULT_PASSWORD_CONFIG_KEY = "initial_password"
 
 # 令牌有效期（秒）—— 7 天

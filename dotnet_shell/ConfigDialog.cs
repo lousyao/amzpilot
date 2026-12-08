@@ -6,7 +6,7 @@ using System.Text;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
-namespace AMZScout
+namespace AmzPilot
 {
     /// <summary>
     /// 配置对话框：代理 / 抓取节奏 / 配送邮编 / 运行环境状态。

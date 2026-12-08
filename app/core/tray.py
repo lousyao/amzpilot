@@ -14,7 +14,7 @@ import threading
 import webbrowser
 from typing import Optional
 
-logger = logging.getLogger("amz_scout")
+logger = logging.getLogger("amzpilot")
 
 ICON_FILE = "assets/favicon.svg"
 
@@ -100,9 +100,9 @@ def start_tray(url: str, port: int) -> Optional[object]:
         menu_items.append(MenuItem("退出", quit_app))
 
         icon = pystray.Icon(
-            "amzscout",
+            "amzpilot",
             _make_icon(),
-            "AMZ 选品库",
+            "AmzPilot 选品库",
             menu=Menu(*menu_items),
         )
         threading.Thread(target=icon.run, daemon=True).start()

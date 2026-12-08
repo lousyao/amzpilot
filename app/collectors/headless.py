@@ -26,7 +26,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-logger = logging.getLogger("amz_scout")
+logger = logging.getLogger("amzpilot")
 
 from app.core.config import DATA_DIR, config
 from app.core.antiban import guard
@@ -44,7 +44,7 @@ def _setup_browser_path() -> None:
         return
     from app.core.config import BASE_DIR
 
-    for candidate in (BASE_DIR / "browsers", BASE_DIR / "AMZ选品库_browser"):
+    for candidate in (BASE_DIR / "browsers", BASE_DIR / "AmzPilot 选品库_browser"):
         if candidate.exists():
             os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(candidate))
             return
@@ -90,14 +90,30 @@ class HeadlessCollector:
     # ---------- 生命周期 ----------
 
     def _ensure_browser(self) -> None:
-        """懒启动浏览器实例（首次调用才真正拉起 Chromium）。"""
-        if self._browser is not None:
+        """确保浏览器可用。
+
+        🔴 复用全局浏览器运行时（``app.core.browser_runtime``）——
+           这样「浏览商品」页与后台采集共享同一个 context，cookie / 登录态互通。
+           后台采集撞到人机验证时，用户在浏览商品页手动过验证后，后台立即可用。
+        """
+        if self._context is not None:
             return
 
-        from playwright.sync_api import sync_playwright
+        from app.core.browser_runtime import browser_runtime
 
         system = config.get("system", default={}) or {}
-        self._pw = sync_playwright().start()
+        if not browser_runtime.ensure():
+            raise RuntimeError(browser_runtime.status().get("error") or "浏览器不可用")
+
+        # 直接借用全局实例的 context / browser / pw
+        self._pw = browser_runtime._pw
+        self._browser = browser_runtime._browser
+        self._context = browser_runtime._context
+        if self._context is None:
+            raise RuntimeError("浏览器上下文不可用")
+        return
+
+        from playwright.sync_api import sync_playwright  # noqa: F811  （以下为旧实现，保留参考）
 
         launch_args: Dict[str, Any] = {
             "headless": self.headless,
@@ -206,20 +222,14 @@ class HeadlessCollector:
             pass
 
     def close(self) -> None:
-        """关闭浏览器与 Playwright 驱动。"""
-        try:
-            if self._context is not None:
-                self._context.close()
-            if self._browser is not None:
-                self._browser.close()
-            if self._pw is not None:
-                self._pw.stop()
-        except Exception:
-            pass
-        finally:
-            self._context = None
-            self._browser = None
-            self._pw = None
+        """解除对全局浏览器的引用。
+
+        🔴 不真正关闭浏览器 —— 它是全局共享的，浏览商品页还在用。
+           真正关闭由 ``browser_runtime.close()`` 负责（进程退出时）。
+        """
+        self._context = None
+        self._browser = None
+        self._pw = None
 
     # ---------- 抓取 ----------
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""AMZ 选品库 —— 瘦壳发行版入口。
+"""AmzPilot 选品库 —— 瘦壳发行版入口。
 
 这个文件是【瘦壳 exe】的唯一入口，打包时只包含它和它依赖的模块：
 - 面板 UI（PySide6）
@@ -41,8 +41,8 @@ DATA_DIR = BASE_DIR / "data"
 LOG_DIR = BASE_DIR / "logs"
 
 # GitHub 仓库（后端程序包与浏览器内核的来源）
-REPO_SLUG = "lousyao/amzscout"
-BACKEND_ASSET = "AMZScout-backend.zip"
+REPO_SLUG = "lousyao/amzpilot"
+BACKEND_ASSET = "AmzPilot-backend.zip"
 BROWSER_ASSET = "browsers.zip"
 
 # 便携版 Python（独立构建，解压即用）
@@ -71,7 +71,7 @@ def _download(
 
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".part")
-    req = urllib.request.Request(url, headers={"User-Agent": "amzscout"})
+    req = urllib.request.Request(url, headers={"User-Agent": "amzpilot"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         total = int(resp.headers.get("Content-Length", 0) or 0)
         done = 0
@@ -114,7 +114,7 @@ def _python_exe() -> Optional[Path]:
 
 def _backend_entry() -> Optional[Path]:
     """后端入口。"""
-    entry = BACKEND_DIR / "amz_scout_backend.py"
+    entry = BACKEND_DIR / "amzpilot_backend.py"
     return entry if entry.exists() else None
 
 
@@ -234,7 +234,7 @@ def run_panel() -> int:
         QWidget,
     )
 
-    APP_TITLE = "AMZ 选品库 服务管理控制台"
+    APP_TITLE = "AmzPilot 选品库 服务管理控制台"
 
     class StatusDot(QWidget):
         """状态指示灯。"""
@@ -483,7 +483,7 @@ def run_panel() -> int:
             self._pull_log()
 
         def _pull_log(self) -> None:
-            f = LOG_DIR / "amz_scout.log"
+            f = LOG_DIR / "amzpilot.log"
             if not f.exists():
                 return
             try:
@@ -584,7 +584,7 @@ def run_panel() -> int:
                         f"https://api.github.com/repos/{REPO_SLUG}/releases/latest",
                         headers={
                             "Accept": "application/vnd.github+json",
-                            "User-Agent": "amzscout",
+                            "User-Agent": "amzpilot",
                         },
                     )
                     with urllib.request.urlopen(req, timeout=15) as resp:
@@ -666,7 +666,7 @@ def _command_mode(args: List[str]) -> int:
         print("运行环境未就绪")
         return 1
 
-    print("用法: AMZScout.exe -c start|stop|update")
+    print("用法: AmzPilot.exe -c start|stop|update")
     return 1
 
 

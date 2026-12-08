@@ -10,7 +10,16 @@ from typing import NamedTuple
 
 from fastapi import APIRouter
 
-from app.api.endpoints import auth, categories, rankings, runtime, settings
+from app.api.endpoints import (
+    auth,
+    browser,
+    categories,
+    rankings,
+    runtime,
+    settings,
+    sites,
+    watchlist,
+)
 
 
 class RouterSpec(NamedTuple):
@@ -28,6 +37,9 @@ ROUTER_SPECS: list[RouterSpec] = [
     RouterSpec(categories.router, "", ["categories"]),
     RouterSpec(settings.router, "", ["settings"]),
     RouterSpec(runtime.router, "", ["runtime"]),
+    RouterSpec(watchlist.router, "", ["watchlist"]),
+    RouterSpec(browser.router, "", ["browser"]),
+    RouterSpec(sites.router, "", ["sites"]),
 ]
 
 

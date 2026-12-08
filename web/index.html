@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>AMZ 选品库</title>
+<title>AmzPilot 选品库</title>
 <link rel="stylesheet" href="/static/css/app.css">
 </head>
 <body>
@@ -20,7 +20,10 @@
 
     <nav class="nav">
       <div class="nav-group">榜单</div>
-      <a class="nav-item active" data-view="rankings" href="javascript:;">
+      <a class="nav-item active" data-view="dashboard" href="javascript:;">
+        <span class="nav-icon">▤</span><span>仪表盘</span>
+      </a>
+      <a class="nav-item" data-view="rankings" href="javascript:;">
         <span class="nav-icon">▦</span><span>New Releases</span>
       </a>
       <a class="nav-item" data-view="shortlist" href="javascript:;">
@@ -28,6 +31,12 @@
       </a>
       <a class="nav-item" data-view="trends" href="javascript:;">
         <span class="nav-icon">📈</span><span>走势分析</span>
+      </a>
+      <a class="nav-item" data-view="browser" href="javascript:;">
+        <span class="nav-icon">🌐</span><span>浏览商品</span>
+      </a>
+      <a class="nav-item" data-view="watchlist" href="javascript:;">
+        <span class="nav-icon">★</span><span>选品库</span>
       </a>
 
       <div class="nav-group">配置</div>
@@ -153,6 +162,51 @@
       <div class="stat-note" id="s-note"></div>
     </section>
 
+    <!-- 人机验证提示 -->
+    <section class="challenge-bar" id="challenge-bar" style="display:none">
+      <span class="challenge-icon">⚠</span>
+      <span class="challenge-text" id="challenge-text">后台采集遇到亚马逊人机验证</span>
+      <button class="btn btn-sm btn-primary" id="challenge-go">去浏览商品处理验证</button>
+      <button class="btn btn-sm btn-ghost" id="challenge-ignore">忽略</button>
+    </section>
+
+    <!-- 内置浏览器工具条 -->
+    <section class="browser-bar" id="browser-bar">
+      <div class="site-menu">
+        <button class="btn btn-sm site-menu-btn" id="site-menu-btn">
+          <span id="site-current">🌐 亚马逊美国</span> <span class="caret">▾</span>
+        </button>
+        <div class="site-menu-panel" id="site-menu-panel"></div>
+      </div>
+      <input id="browser-url" type="text" placeholder="输入亚马逊网址，或选站点后点「榜单首页」">
+      <button class="btn btn-sm" id="browser-home">榜单首页</button>
+      <button class="btn btn-primary btn-sm" id="browser-go">打开</button>
+      <button class="btn btn-sm" id="browser-cat">添加当前类目</button>
+      <span class="browser-hint" id="browser-hint"></span>
+    </section>
+
+    <!-- 选品库工具条 -->
+    <section class="watch-toolbar" id="watch-toolbar" style="display:none">
+      <select id="watch-status">
+        <option value="">全部状态</option>
+        <option value="new">新建</option>
+        <option value="tracking">跟踪中</option>
+        <option value="shortlisted">已入选</option>
+        <option value="rejected">已排除</option>
+      </select>
+      <select id="watch-source">
+        <option value="">全部来源</option>
+        <option value="ranking">榜单</option>
+        <option value="browser">浏览器</option>
+        <option value="manual">手动</option>
+      </select>
+      <input id="watch-keyword" type="text" placeholder="搜索标题 / ASIN / 类目">
+      <button class="btn btn-sm" id="watch-refresh">刷新</button>
+      <button class="btn btn-sm btn-ghost" id="watch-clear">清空已排除</button>
+      <span class="spacer"></span>
+      <span class="browser-hint" id="watch-stats"></span>
+    </section>
+
     <!-- 内容区 -->
     <section class="content" id="content">
       <div class="card-grid" id="card-grid"></div>
@@ -190,5 +244,6 @@
 <div class="toast-wrap" id="toast-wrap"></div>
 
 <script src="/static/js/app.js"></script>
+<script src="/static/js/watchlist.js"></script>
 </body>
 </html>

@@ -1,8 +1,8 @@
 name: 构建 Windows 发行版
 
 # 产出三个 Release 资产：
-#   AMZScout.exe          瘦壳（.NET WinForms，双击弹图形控制台，运行时自动下载环境）
-#   AMZScout-backend.zip  后端程序包（瘦壳首次运行时下载）
+#   AmzPilot.exe          瘦壳（.NET WinForms，双击弹图形控制台，运行时自动下载环境）
+#   AmzPilot-backend.zip  后端程序包（瘦壳首次运行时下载）
 #   browsers.zip          浏览器内核（可选，缺了可用系统 Chrome）
 on:
   push:
@@ -52,7 +52,7 @@ jobs:
       - name: 编译 .NET 瘦壳
         # net48：.NET Framework 4.8 是 Windows 10/11 自带的，
         # 编译出的 exe 不含运行时（几十 KB），目标机零依赖。
-        run: dotnet publish dotnet_shell\AMZScout.csproj -c Release -o dist_shell
+        run: dotnet publish dotnet_shell\AmzPilot.csproj -c Release -o dist_shell
 
       - name: 打包后端程序包
         run: python build.py --backend-package
@@ -69,10 +69,10 @@ jobs:
       - name: 上传产物
         uses: actions/upload-artifact@v4
         with:
-          name: amzscout-windows
+          name: amzpilot-windows
           path: |
-            dist_shell/AMZScout.exe
-            AMZScout-backend.zip
+            dist_shell/AmzPilot.exe
+            AmzPilot-backend.zip
             browsers.zip
           retention-days: 30
 
@@ -84,25 +84,25 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist_shell/AMZScout.exe
-            AMZScout-backend.zip
+            dist_shell/AmzPilot.exe
+            AmzPilot-backend.zip
             browsers.zip
           generate_release_notes: true
           body: |
-            ## AMZ 选品库 ${{ github.ref_name }}
+            ## AmzPilot 选品库 ${{ github.ref_name }}
 
             Windows 免安装版。
 
             **使用方式**
-            1. 下载 `AMZScout.exe` 放进任意目录（如 `D:\AMZScout`）
+            1. 下载 `AmzPilot.exe` 放进任意目录（如 `D:\AmzPilot`）
             2. 双击 → 弹出图形控制台窗口（无命令行黑窗）
             3. 点「启动服务」→ 首次会自动下载运行环境（便携版 Python +
                后端程序包 + 浏览器内核），之后本地运行
             4. 浏览器访问 `http://127.0.0.1:3555`
 
             **附件说明**
-            - `AMZScout.exe` —— 瘦壳主程序（.NET WinForms，几百 KB）
-            - `AMZScout-backend.zip` —— 后端程序包（程序自动下载，无需手动解压）
+            - `AmzPilot.exe` —— 瘦壳主程序（.NET WinForms，几百 KB）
+            - `AmzPilot-backend.zip` —— 后端程序包（程序自动下载，无需手动解压）
             - `browsers.zip` —— 浏览器内核（程序自动下载并部署；也可用系统 Chrome）
 
             **端口**：反代 3555（访问入口）/ API 3556（后端）

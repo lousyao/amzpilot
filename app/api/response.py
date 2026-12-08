@@ -107,7 +107,7 @@ def install_exception_handlers(app: FastAPI) -> None:
         # 内部异常不把细节暴露给客户端，但要在日志里留痕
         import logging
 
-        logging.getLogger("amz_scout").exception("未处理异常: %s", exc)
+        logging.getLogger("amzpilot").exception("未处理异常: %s", exc)
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content=fail("服务器内部错误", 500),

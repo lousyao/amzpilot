@@ -27,7 +27,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.middleware.base import BaseHTTPMiddleware
 
-logger = logging.getLogger("amz_scout")
+logger = logging.getLogger("amzpilot")
 
 # 端口约定：反代端口 = 用户访问入口，API 端口 = 后端
 DEFAULT_PROXY_PORT = 3555
@@ -170,7 +170,7 @@ def create_proxy_app(
     )
 
     app = FastAPI(
-        title="AMZ 选品库 反代",
+        title="AmzPilot 选品库 反代",
         docs_url=None,
         redoc_url=None,
         openapi_url=None,

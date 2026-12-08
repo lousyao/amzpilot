@@ -1,5 +1,5 @@
 /* ==========================================================================
-   AMZ 选品库 —— 前端逻辑（原生 JS，无构建依赖）
+   AmzPilot 选品库 —— 前端逻辑（原生 JS，无构建依赖）
    ========================================================================== */
 'use strict';
 
@@ -97,6 +97,9 @@ const VIEWS = {
   rules: { title: '筛选规则', desc: '配置硬性门槛与加权评分维度', filter: false },
   system: { title: '系统参数', desc: '抓取节奏、风控与调度设置', filter: false },
   runs: { title: '运行记录', desc: '历次采集任务的结果与统计', filter: false },
+  dashboard: { title: '仪表盘', desc: '选品数据总览（建设中）', filter: false },
+  browser: { title: '浏览商品', desc: '直接浏览亚马逊页面，可把榜单页加入采集', filter: false },
+  watchlist: { title: '选品库', desc: '自选商品的跟踪与管理', filter: false },
   account: { title: '我的账户', desc: '账户信息与密码修改', filter: false },
   users: { title: '用户管理', desc: '本地用户账号管理（仅管理员）', filter: false },
 };
@@ -109,6 +112,19 @@ function switchView(view) {
   $('#page-desc').textContent = meta.desc;
   $('#filterbar').style.display = meta.filter ? '' : 'none';
   $('#statbar').style.display = meta.filter ? '' : 'none';
+
+  // 内置浏览器 / 选品库 的专用区块
+  const browserBar = $('#browser-bar');
+  const watchBar = $('#watch-toolbar');
+  const browserWrap = $('#browser-wrap');
+  if (browserBar) browserBar.style.display = view === 'browser' ? '' : 'none';
+  if (watchBar) watchBar.style.display = view === 'watchlist' ? '' : 'none';
+  if (browserWrap) browserWrap.classList.toggle('show', view === 'browser');
+  if (view !== 'browser') {
+    $('#card-grid').style.display = '';
+    $('#empty-state').classList.remove('show');
+  }
+
   loadView();
 }
 
@@ -122,6 +138,9 @@ async function loadView() {
   else if (v === 'trends') await loadTrends();
   else if (v === 'account') await loadAccount();
   else if (v === 'users') await loadUsers();
+  else if (v === 'browser') await loadBrowser();
+  else if (v === 'watchlist') await loadWatchlist();
+  else if (v === 'dashboard') await loadDashboard();
 }
 
 /* ============================ 榜单 ============================ */
@@ -276,6 +295,8 @@ function renderCards() {
           ${it.score !== null && it.score !== undefined
             ? `<span class="score-chip"><span class="lbl">优选分</span>${Number(it.score).toFixed(1)}</span>`
             : `<span class="asin-text">${esc(it.brand || it.category_name || '')}</span>`}
+          <button class="btn btn-sm btn-watch" data-watch-asin="${esc(it.asin)}"
+                  onclick="event.stopPropagation();addToWatchlist(this)">添加自选</button>
           <span class="asin-text">${esc(it.asin)}</span>
         </div>
       </div>
@@ -373,9 +394,13 @@ async function openDetail(asin) {
     ${scoreHtml}
     ${trendHtml}
     <div class="section-title">链接</div>
-    <a class="btn btn-sm" href="https://www.amazon.com/dp/${esc(item.asin)}" target="_blank" rel="noopener">
-      在 Amazon 打开 ↗
-    </a>`;
+    <div class="form-actions" style="justify-content:flex-start;margin-top:0">
+      <button class="btn btn-sm btn-watch" data-watch-asin="${esc(item.asin)}"
+              onclick="addToWatchlist(this)">添加自选</button>
+      <a class="btn btn-sm" href="https://www.amazon.com/dp/${esc(item.asin)}" target="_blank" rel="noopener">
+        在 Amazon 打开 ↗
+      </a>
+    </div>`;
 }
 
 /* ============================ 类目管理 ============================ */
@@ -558,9 +583,8 @@ async function loadSystemForm() {
     const res = await api('/system');
     const s = res.data || res;
     const modes = [
-      ['auto', '自动（优先真实浏览器，不可用回退无头）'],
-      ['cdp', '仅真实浏览器（需 Chrome 开 9222 调试端口）'],
-      ['headless', '仅无头模式（可打包分发，不依赖外部浏览器）'],
+      ['headless', '内置无头浏览器（默认，不依赖外部浏览器）'],
+      ['cdp', '接管本机 Chrome（仅开发调试，需 9222 端口）'],
     ];
     $('#card-grid').innerHTML = `
       <div style="grid-column:1/-1">
@@ -570,9 +594,13 @@ async function loadSystemForm() {
             ${modes.map(([v, t]) => `<option value="${v}"${s.browser_mode === v ? ' selected' : ''}>${t}</option>`).join('')}
           </select>
           <div class="form-hint">
-            真实浏览器模式复用本机已登录的 Chrome，登录态与指纹最真实，风控风险最低。<br>
-            无头模式自带 Chromium，可打包到其他设备运行，不依赖外部浏览器。<br>
-            <b>无头模式必须设置美国邮编</b>，否则亚马逊会按出口 IP 落到中国站，价格变成人民币。
+            <b>内置无头浏览器（默认）</b>：随程序分发 Chromium 内核，不依赖设备上是否装了
+            Chrome，可直接分发到任何 Windows 设备。<br>
+            <b>接管本机 Chrome</b>：仅开发调试用，能复用真实登录态、指纹更友好，
+            但要求本机装了 Chrome 且以 <code>--remote-debugging-port=9222</code> 启动。<br>
+            <b>浏览商品与后台采集共用同一个浏览器会话</b>，在浏览商品页手动通过人机验证后，
+            后台采集会立即复用该登录态继续工作。<br>
+            <b>必须设置美国邮编</b>，否则亚马逊会按出口 IP 落到中国站，价格变成人民币。
           </div>
         </div>
         <div class="form-grid">
@@ -880,12 +908,43 @@ async function checkUpdate() {
   }
 }
 
+/* ============================ 人机验证处理 ============================ */
+
+/** 显示/隐藏人机验证提示条。 */
+function updateChallengeBar(ch) {
+  const bar = $('#challenge-bar');
+  if (!bar) return;
+  if (ch && ch.pending) {
+    const cat = ch.category ? `（${ch.category}）` : '';
+    $('#challenge-text').textContent =
+      `后台采集遇到亚马逊人机验证${cat}。请在「浏览商品」页手动通过验证，` +
+      `通过后后台采集会复用同一登录态继续工作。`;
+    bar.style.display = '';
+  } else {
+    bar.style.display = 'none';
+  }
+}
+
+/** 跳到浏览商品页处理验证。 */
+function goHandleChallenge() {
+  const ch = state.challenge || {};
+  switchView('browser');
+  setTimeout(() => {
+    if (ch.url) {
+      $('#browser-url').value = ch.url;
+      browserGo();
+    }
+  }, 400);
+}
+
 /* ============================ 状态轮询 ============================ */
 
 async function refreshStatus() {
   try {
     const res = await api('/status');
     const s = res.data || res;
+    state.challenge = s.challenge || {};
+    updateChallengeBar(state.challenge);
     const g = s.guard || {};
     $('#guard-used').textContent = `${g.daily_used ?? 0} / ${g.daily_budget ?? 0}`;
     const ratio = g.daily_budget ? (g.daily_used / g.daily_budget) : 0;
@@ -950,6 +1009,35 @@ function init() {
   });
 
   $('#btn-refresh').addEventListener('click', () => loadView());
+  $('#browser-go')?.addEventListener('click', browserGo);
+  $('#browser-home')?.addEventListener('click', browserHome);
+  $('#site-menu-btn')?.addEventListener('click', (e) => { e.stopPropagation(); toggleSiteMenu(); });
+  $('#site-menu-panel')?.addEventListener('click', (e) => {
+    const item = e.target.closest('[data-site]');
+    if (item && !item.dataset.off) selectSite(item.dataset.site);
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.site-menu')) $('#site-menu-panel')?.classList.remove('show');
+  });
+  $('#browser-cat')?.addEventListener('click', browserAddCategory);
+  $('#browser-url')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') browserGo(); });
+  $('#challenge-go')?.addEventListener('click', goHandleChallenge);
+  $('#challenge-ignore')?.addEventListener('click', () => {
+    const bar = $('#challenge-bar');
+    if (bar) bar.style.display = 'none';
+  });
+  $('#watch-refresh')?.addEventListener('click', () => loadWatchlist());
+  $('#watch-keyword')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') loadWatchlist(); });
+  $('#watch-status')?.addEventListener('change', () => loadWatchlist());
+  $('#watch-source')?.addEventListener('change', () => loadWatchlist());
+  $('#watch-clear')?.addEventListener('click', async () => {
+    if (!confirm('确认清空所有「已排除」的记录？')) return;
+    try {
+      const res = await api('/watchlist/clear-rejected', { method: 'POST' });
+      toast(res.message || '已清空', 'success');
+      loadWatchlist();
+    } catch (e) { toast(e.message || '清空失败', 'error'); }
+  });
   $('#btn-update').addEventListener('click', checkUpdate);
   $('#btn-logout').addEventListener('click', doLogout);
   $('#btn-apply').addEventListener('click', () => applyFilters());
@@ -987,7 +1075,8 @@ function init() {
 
   refreshStatus();
   setInterval(refreshStatus, 15000);
-  loadRankings();
+  // 默认首页为仪表盘（统计功能后续实现，当前为占位）
+  switchView('dashboard');
 }
 
 function closeDrawer() {

@@ -18,8 +18,8 @@
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
-    <AssemblyName>AMZScout</AssemblyName>
-    <RootNamespace>AMZScout</RootNamespace>
+    <AssemblyName>AmzPilot</AssemblyName>
+    <RootNamespace>AmzPilot</RootNamespace>
     <ApplicationHighDpiMode>SystemAware</ApplicationHighDpiMode>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <!-- net48 不需要单文件打包与运行时自包含 -->

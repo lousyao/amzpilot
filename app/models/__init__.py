@@ -172,9 +172,48 @@ class User(Base):
     last_login_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
 
+class WatchItem(Base):
+    """选品库条目（用户自选）。
+
+    设计参考成熟项目的「订阅」模型 —— 核心是「可追踪 + 有状态 + 有来源」：
+    - 每个条目是一个待跟进的选品目标（来自榜单、浏览器、或手动添加）
+    - ``status`` 记录它走到哪一步了（新建 → 跟踪中 → 已入库 / 已排除）
+    - ``source_url`` + ``source`` 记录它从哪来，便于回溯与二次分析
+    """
+
+    __tablename__ = "watch_items"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    # ASIN（手动添加时可能为空）
+    asin: Mapped[Optional[str]] = mapped_column(String(16), index=True)
+    title: Mapped[str] = mapped_column(Text, default="")
+    # 来源：ranking（榜单）/ browser（浏览器）/ manual（手动）
+    source: Mapped[str] = mapped_column(String(32), default="manual", index=True)
+    source_url: Mapped[str] = mapped_column(Text, default="")
+    category_name: Mapped[str] = mapped_column(String(255), default="")
+    category_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    # 状态：new 新建 / tracking 跟踪中 / shortlisted 已入选 / rejected 已排除
+    status: Mapped[str] = mapped_column(String(32), default="new", index=True)
+    # 优先级（数字越小越优先），参考订阅模型的优先级机制
+    priority: Mapped[int] = mapped_column(Integer, default=0, index=True)
+    # 抓取时的价格与评分，作为跟进时的基线
+    price: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    rating: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    image_url: Mapped[str] = mapped_column(Text, default="")
+    # 用户备注
+    comment: Mapped[str] = mapped_column(Text, default="")
+    # 排除原因（status=rejected 时有值）
+    reject_reason: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, index=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.now, onupdate=datetime.now
+    )
+
+    __table_args__ = (Index("ix_watch_asin_status", "asin", "status"),)
+
+
 class Selection(Base):
     """规则优选结果快照：某次优选命中的商品与得分明细。"""
-
     __tablename__ = "selections"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

@@ -25,7 +25,7 @@ def _resolve_base_dir() -> Path:
     """确定程序根目录（数据与日志都放这里）。
 
     优先级：
-    1. ``AMZ_SCOUT_PROGRAM_DIR`` —— 运行时包入口（amz_scout_backend.py）传入，
+    1. ``AMZ_SCOUT_PROGRAM_DIR`` —— 运行时包入口（amzpilot_backend.py）传入，
        指向 exe 所在目录。🔴 必须这样：后端包在 ``runtime/backend/`` 下，
        若用包目录当根，升级后端包会把数据库一起换掉。
     2. 打包环境（``sys.frozen``）→ exe 所在目录
@@ -76,8 +76,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "system": {
         # 当前运行环境标识（dev/test/prod），只读，用于前端展示
         "env": ENV_NAME,
-        # 浏览器模式：auto（优先真实浏览器，不可用回退无头）/ cdp / headless
-        "browser_mode": "auto",
+        # 浏览器模式：headless（默认，自带内核，不依赖外部浏览器）/ cdp（仅开发调试）
+        "browser_mode": "headless",
         # CDP 调试端口，复用本机已登录的真实 Chrome
         "cdp_port": 9222,
         "cdp_host": "127.0.0.1",
@@ -95,7 +95,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "proxy_port": 0,
         # 初始管理员密码（仅首次创建用户时使用，之后在「我的账户」页修改）
         # 可用环境变量 AMZ_SCOUT_INITIAL_PASSWORD 覆盖
-        "initial_password": "amzscout",
+        "initial_password": "amzpilot",
         # 端口约定：反代端口 = 用户访问入口，API 端口 = 后端
         # 反代端口 = 用户浏览器访问入口；API 端口 = FastAPI 后端
         "listen_proxy_port": 3555,

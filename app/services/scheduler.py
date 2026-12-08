@@ -37,6 +37,8 @@ class SchedulerService:
         self._last_error: Optional[str] = None
         self._last_run_at: Optional[datetime] = None
         self._next_run_at: Optional[datetime] = None
+        # 最近一次采集撞到人机验证的信息（供前端引导用户去浏览商品页处理）
+        self._challenge: Dict[str, Any] = {}
 
     # ---------- 状态 ----------
 
@@ -62,6 +64,26 @@ class SchedulerService:
     def set_next_run(self, when: Optional[datetime]) -> None:
         with self._lock:
             self._next_run_at = when
+
+    def last_challenge(self) -> Dict[str, Any]:
+        """最近一次人机验证挑战信息。
+
+        返回 ``{"pending": bool, "url": str, "category": str, "message": str}``。
+        浏览商品页与后台采集共用同一个浏览器会话，人工在浏览商品页过完验证后，
+        后台采集即可继续（cookie 已共享）。
+        """
+        with self._lock:
+            data = dict(self._challenge)
+        data.setdefault("pending", False)
+        data.setdefault("url", "")
+        data.setdefault("category", "")
+        data.setdefault("message", "")
+        return data
+
+    def clear_challenge(self) -> None:
+        """清除挑战标记（用户已处理）。"""
+        with self._lock:
+            self._challenge = {}
 
     # ---------- 执行 ----------
 
@@ -148,6 +170,10 @@ class SchedulerService:
                     except CaptchaDetected as exc:
                         stats["captcha"] = True
                         stats["notes"].append(str(exc))
+                        # 记录被拦的网址：前端可一键跳到「浏览商品」页人工过验证，
+                        # 过完再回来继续采集（浏览商品与后台采集共用同一浏览器会话）
+                        stats["challenge_url"] = cat.get("url", "")
+                        stats["challenge_category"] = cat.get("name", "")
                         message = str(exc)
                         break  # 熔断：不再继续抓取
                     except BudgetExceeded as exc:
@@ -194,6 +220,16 @@ class SchedulerService:
                 self._last_run_at = datetime.now()
                 if message:
                     self._last_error = message
+                # 记录/清除人机验证挑战状态
+                if stats.get("captcha"):
+                    self._challenge = {
+                        "pending": True,
+                        "url": stats.get("challenge_url", ""),
+                        "category": stats.get("challenge_category", ""),
+                        "message": message,
+                    }
+                else:
+                    self._challenge = {}
 
         return {
             "success": ok_count > 0,

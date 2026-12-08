@@ -14,7 +14,7 @@ import signal
 import threading
 from typing import Callable, Optional
 
-logger = logging.getLogger("amz_scout")
+logger = logging.getLogger("amzpilot")
 
 # 停止标志：置位后，业务代码应主动放弃长任务
 _stop_requested = threading.Event()

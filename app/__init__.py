@@ -1,4 +1,4 @@
-"""AMZ 选品库 —— 榜单机会发现系统（本地运行）。
+"""AmzPilot 选品库 —— 榜单机会发现系统（本地运行）。
 
 设计目标：
 1. 24 小时常驻后台，实时抓取 Amazon 美国站 New Releases 榜单。
@@ -8,4 +8,4 @@
 """
 
 __version__ = "1.0.0"
-APP_NAME = "AMZ 选品库"
+APP_NAME = "AmzPilot 选品库"

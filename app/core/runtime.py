@@ -23,7 +23,7 @@ import zipfile
 from pathlib import Path
 from typing import Callable, Dict, Optional
 
-logger = logging.getLogger("amz_scout")
+logger = logging.getLogger("amzpilot")
 
 # 浏览器内核的本地部署目录（exe 同级）
 RUNTIME_DIR_NAME = "browsers"

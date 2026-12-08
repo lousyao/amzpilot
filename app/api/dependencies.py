@@ -1,7 +1,7 @@
 """认证依赖：令牌校验与登录态注入。
 
 令牌支持两种携带方式（与成熟实践一致）：
-- Cookie：``amzscout_token``
+- Cookie：``amzpilot_token``
 - 请求头：``Authorization: Bearer <token>``
 
 未登录时返回 401；前端据此跳登录页。
@@ -15,7 +15,7 @@ from fastapi import Depends, HTTPException, Request, status
 
 from app.core.auth import decode_token
 
-TOKEN_COOKIE = "amzscout_token"
+TOKEN_COOKIE = "amzpilot_token"
 HEADER_NAME = "authorization"
 
 

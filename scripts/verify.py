@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""AMZ 选品库 —— 端到端验收脚本。
+"""AmzPilot 选品库 —— 端到端验收脚本。
 
 按顺序验证：配置 → 数据库 → 双模式采集 → 入库 → 规则优选 → 趋势分析 → API。
 
@@ -370,7 +370,9 @@ def verify_api() -> None:
     import urllib.request
 
     base = "http://127.0.0.1:3555"
-    # 用标准 CookieJar 携带会话 cookie
+    # 用标准 CookieJar 携带会话 cookie。
+    # 🔴 每次验收都用全新的 CookieJar —— 否则上一轮登录的 cookie 还在，
+    #    「未登录 API 返回 401」这条就永远失败。
     opener = urllib.request.build_opener(
         urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar())
     )
@@ -505,7 +507,7 @@ def main() -> int:
     args = parser.parse_args()
 
     print("=" * 62)
-    print("AMZ 选品库 —— 端到端验收")
+    print("AmzPilot 选品库 —— 端到端验收")
     print("=" * 62)
 
     verify_config()

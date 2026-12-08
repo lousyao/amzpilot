@@ -39,10 +39,10 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     handlers=[
         logging.StreamHandler(sys.stdout),
-        logging.FileHandler(LOG_DIR / "amz_scout.log", encoding="utf-8"),
+        logging.FileHandler(LOG_DIR / "amzpilot.log", encoding="utf-8"),
     ],
 )
-logger = logging.getLogger("amz_scout")
+logger = logging.getLogger("amzpilot")
 
 # httpx 每次请求都打 INFO，噪音大且无用 —— 降到 WARNING
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -107,20 +107,20 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     with session_scope() as session:
         scout.sync_categories(session)
-    logger.info("[amz_scout] 数据库就绪 v%s", __version__)
+    logger.info("[amzpilot] 数据库就绪 v%s", __version__)
 
     interval = int(config.get("system", "schedule_interval_minutes", default=90) or 90)
     apscheduler.add_job(
         _scheduled_job,
         trigger=IntervalTrigger(minutes=interval),
-        id="amz_scout_crawl",
+        id="amzpilot_crawl",
         replace_existing=True,
         max_instances=1,
         coalesce=True,  # 错过的时间点不堆积
         misfire_grace_time=600,
     )
     apscheduler.start()
-    logger.info("[amz_scout] 定时任务已启动，周期 %d 分钟", interval)
+    logger.info("[amzpilot] 定时任务已启动，周期 %d 分钟", interval)
 
     yield
 
@@ -129,11 +129,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     request_stop()
     apscheduler.shutdown(wait=True)
-    logger.info("[amz_scout] 已停止")
+    logger.info("[amzpilot] 已停止")
 
 
 app = FastAPI(
-    title="AMZ 选品库",
+    title="AmzPilot 选品库",
     description="Amazon New Releases 榜单实时采集与规则化选品系统（本地运行）",
     version=__version__,
     lifespan=lifespan,

@@ -15,7 +15,7 @@ from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.core.config import DATA_DIR
 
-DB_FILE = DATA_DIR / "amz_scout.db"
+DB_FILE = DATA_DIR / "amzpilot.db"
 DB_URL = f"sqlite:///{DB_FILE.as_posix()}"
 
 

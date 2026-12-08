@@ -95,8 +95,14 @@ def shutdown_service() -> Dict[str, Any]:
 
 @router.get("/status")
 def get_status() -> Dict[str, Any]:
-    """系统运行状态 + 防风控状态。"""
-    return {"success": True, "data": scheduler.status()}
+    """系统运行状态 + 防风控状态。
+
+    含「人机验证待处理」信息：后台采集撞到亚马逊验证时，
+    前端据此显示「去处理验证」按钮，一键跳到浏览商品页人工放行。
+    """
+    data = scheduler.status()
+    data["challenge"] = scheduler.last_challenge()
+    return {"success": True, "data": data}
 
 
 @router.get("/guard", response_model=GuardStatus)

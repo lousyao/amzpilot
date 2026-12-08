@@ -1,10 +1,10 @@
 #!/usr/bin/env python
-"""AMZ 选品库 —— 后端服务入口（运行时包内）。
+"""AmzPilot 选品库 —— 后端服务入口（运行时包内）。
 
 瘦壳下载的后端程序包里，这个文件是入口。
 目录结构（exe 同级）：
-    AMZScout.exe
-    runtime\\backend\\amz_scout_backend.py   ← 本文件
+    AmzPilot.exe
+    runtime\\backend\\amzpilot_backend.py   ← 本文件
     runtime\\backend\\app\\  web\\  run.py
     runtime\\python\\                          便携版 Python
     data\\   logs\\                            ← 数据与日志【必须在 exe 同级】
@@ -28,7 +28,7 @@ def _find_program_dir() -> Path:
 
     🔴 不靠"向上几级"的硬编码 —— 目录结构一变就错。
        优先用环境变量（面板启动时显式传入），否则从当前目录逐级向上找
-       含有 AMZScout.exe 的目录；都找不到就退回 runtime 的上一级。
+       含有 AmzPilot.exe 的目录；都找不到就退回 runtime 的上一级。
     """
     env_dir = os.environ.get("AMZ_SCOUT_PROGRAM_DIR")
     if env_dir:

@@ -1,9 +1,14 @@
-"""采集器工厂：统一 CDP（真实浏览器）与无头（可分发）两种模式的接口。
+"""采集器工厂：统一接口，默认走无头浏览器。
 
-选择策略：
-- ``system.browser_mode`` = ``auto``（默认）：优先 CDP，CDP 不可用时回退无头。
-- ``cdp``：强制真实浏览器模式（风控最优，需要本机 Chrome 开调试端口）。
-- ``headless``：强制无头模式（可打包分发到其他设备，不依赖外部浏览器）。
+🔴 2026-12-08 用户明确纠正：**正式产品不依赖外部浏览器**。
+   CDP（接管本机已装 Chrome）只是开发调试用的可选项，不是运行依赖 ——
+   目标设备上用户可能根本没装 Chrome，采集必须靠随包分发的 Chromium 内核跑起来。
+
+   所以默认路径永远是【无头浏览器】。
+
+浏览器模式（system.browser_mode）：
+- ``headless``（默认）：自带内核的无头浏览器，产品正式运行路径
+- ``cdp``：接管本机已登录的 Chrome —— 仅开发调试用，风控更友好但要求本机装 Chrome
 
 两种模式返回的数据结构完全一致，上层服务无需区分。
 """
@@ -20,19 +25,22 @@ class UnifiedCollector:
     """统一采集器：屏蔽 CDP / 无头两种后端的差异。"""
 
     def __init__(self, mode: Optional[str] = None) -> None:
-        self.mode = mode or config.get("system", "browser_mode", default="auto") or "auto"
+        self.mode = (
+            mode or config.get("system", "browser_mode", default="headless") or "headless"
+        )
         self._cdp = None
         self._headless = None
 
     # ---------- 后端选择 ----------
 
     def _use_cdp(self) -> bool:
-        """判断本次是否走 CDP。"""
-        if self.mode == "headless":
+        """判断本次是否走 CDP。
+
+        🔴 只有显式设置 ``browser_mode=cdp`` 才走 —— 那是开发调试用的开关。
+        产品默认必须是自带内核的无头浏览器，否则用户没装 Chrome 就完全没法用。
+        """
+        if self.mode != "cdp":
             return False
-        if self.mode == "cdp":
-            return True
-        # auto：CDP 端口通就用真实浏览器
         from app.collectors.cdp import ChromeClient
 
         host = config.get("system", "cdp_host", default="127.0.0.1")

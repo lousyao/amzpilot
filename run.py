@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""AMZ 选品库 —— 本地启动入口。
+"""AmzPilot 选品库 —— 本地启动入口。
 
 用法::
 
@@ -52,7 +52,7 @@ def _acquire_single_instance() -> bool:
     """
     import msvcrt
 
-    lock_file = BASE_DIR / "data" / "amz_scout.lock"
+    lock_file = BASE_DIR / "data" / "amzpilot.lock"
     try:
         lock_file.parent.mkdir(parents=True, exist_ok=True)
         handle = open(lock_file, "w")
@@ -99,7 +99,7 @@ def _pid_file() -> Path:
     """PID 文件路径（用于 -c stop 定位运行中的实例）。"""
     from app.core.config import DATA_DIR
 
-    return DATA_DIR / "amz_scout.pid"
+    return DATA_DIR / "amzpilot.pid"
 
 
 def _write_pid(port: int = 0) -> None:
@@ -225,7 +225,7 @@ def _check_update_cli() -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="AMZ 选品库本地服务")
+    parser = argparse.ArgumentParser(description="AmzPilot 选品库本地服务")
     parser.add_argument("--host", default="127.0.0.1", help="监听地址")
     parser.add_argument(
         "--api-port",
@@ -323,7 +323,7 @@ def main() -> int:
 
     url = f"http://{args.host}:{proxy_port}/"
     print("=" * 62)
-    print("  AMZ 选品库 —— Amazon New Releases 榜单实时采集与规则化选品")
+    print("  AmzPilot 选品库 —— Amazon New Releases 榜单实时采集与规则化选品")
     print(f"  访问地址: {url}            (反代端口 {proxy_port})")
     print(f"  API 端口: {api_port}                      (后端)")
     print("  真实浏览器模式：需 Chrome 以 --remote-debugging-port=9222 启动")

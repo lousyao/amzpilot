@@ -529,3 +529,150 @@ table.data tr:hover td { background: var(--bg-panel); }
   .main { margin-left: var(--sidebar-w); }
   .card-grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); }
 }
+
+/* ============================ 内置浏览器 ============================ */
+
+.browser-bar {
+  display: flex; align-items: center; gap: 8px;
+  padding: 9px 20px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+}
+.browser-bar input {
+  flex: 1;
+  background: var(--bg-input); color: var(--text-primary);
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  padding: 6px 11px; font-size: 13px; font-family: inherit; outline: none;
+}
+.browser-bar input:focus { border-color: var(--primary); }
+.browser-hint { font-size: 12px; color: var(--text-muted); }
+
+.browser-frame {
+  position: absolute; inset: 0;
+  border: 0; width: 100%; height: 100%;
+  background: #fff;
+}
+.browser-wrap {
+  position: absolute; inset: 0;
+  display: none;
+}
+.browser-wrap.show { display: block; }
+
+/* ============================ 选品库 ============================ */
+
+.watch-toolbar {
+  display: flex; align-items: center; gap: 8px;
+  padding: 10px 20px; border-bottom: 1px solid var(--border);
+  background: var(--bg-base);
+  flex-wrap: wrap;
+}
+.watch-toolbar select, .watch-toolbar input {
+  background: var(--bg-input); color: var(--text-primary);
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  padding: 5px 9px; font-size: 12.5px; font-family: inherit; outline: none;
+}
+.watch-toolbar input { min-width: 180px; }
+.watch-toolbar .spacer { flex: 1; }
+
+.watch-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+}
+.watch-card {
+  background: var(--bg-card); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 12px;
+  display: flex; gap: 11px;
+  transition: border-color .15s, transform .15s;
+}
+.watch-card:hover { border-color: #475262; transform: translateY(-2px); }
+.watch-card img {
+  width: 68px; height: 68px; object-fit: contain;
+  background: #fff; border-radius: var(--radius-sm); flex-shrink: 0;
+}
+.watch-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.watch-title {
+  font-size: 12.8px; line-height: 1.4; color: var(--text-primary);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.watch-meta { display: flex; flex-wrap: wrap; gap: 5px 8px; font-size: 11px; color: var(--text-secondary); }
+.watch-actions { display: flex; gap: 5px; margin-top: 4px; flex-wrap: wrap; }
+.watch-actions .btn { padding: 3px 8px; font-size: 11.5px; }
+
+.status-tag { padding: 1px 7px; border-radius: 9px; font-size: 11px; font-weight: 600; }
+.status-new { background: var(--info-dim); color: var(--info); }
+.status-tracking { background: var(--warning-dim); color: var(--warning); }
+.status-shortlisted { background: var(--success-dim); color: var(--success); }
+.status-rejected { background: var(--danger-dim); color: var(--danger); }
+
+/* 卡片上的「添加自选」按钮 */
+.btn-watch {
+  background: var(--primary-dim); color: var(--primary);
+  border: 1px solid rgba(255, 153, 0, .35);
+}
+.btn-watch:hover { background: rgba(255, 153, 0, .25); }
+.btn-watch.added {
+  background: var(--success-dim); color: var(--success);
+  border-color: rgba(63, 185, 80, .35);
+  cursor: default;
+}
+
+/* ---------- 站点国家菜单 ---------- */
+
+.site-menu { position: relative; flex-shrink: 0; }
+.site-menu-btn { white-space: nowrap; }
+.site-menu-btn .caret { font-size: 10px; opacity: .7; margin-left: 2px; }
+
+.site-menu-panel {
+  display: none;
+  position: absolute; top: calc(100% + 6px); left: 0;
+  min-width: 210px; max-height: 380px; overflow-y: auto;
+  background: var(--bg-card);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-lg);
+  z-index: 60; padding: 5px;
+}
+.site-menu-panel.show { display: block; }
+.site-menu-group {
+  font-size: 10.5px; color: var(--text-muted);
+  padding: 6px 10px 3px; letter-spacing: .4px; font-weight: 600;
+}
+.site-menu-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 7px 10px; border-radius: var(--radius-sm);
+  cursor: pointer; font-size: 13px; color: var(--text-primary);
+}
+.site-menu-item:hover { background: var(--bg-hover, #2a323d); }
+.site-menu-item.disabled { color: var(--text-muted); cursor: not-allowed; }
+.site-menu-item .tag-enable {
+  font-size: 10px; padding: 1px 6px; border-radius: 8px;
+  background: var(--success-dim); color: var(--success);
+}
+.site-menu-item .tag-off {
+  font-size: 10px; padding: 1px 6px; border-radius: 8px;
+  background: rgba(154,165,180,.13); color: var(--text-muted);
+}
+
+/* ---------- 仪表盘占位 ---------- */
+
+.dash-placeholder {
+  grid-column: 1 / -1;
+  background: var(--bg-card); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 46px 30px; text-align: center;
+}
+.dash-placeholder .ph-icon { font-size: 34px; opacity: .35; margin-bottom: 10px; }
+.dash-placeholder .ph-title { font-size: 15px; font-weight: 600; margin-bottom: 6px; }
+.dash-placeholder .ph-desc { font-size: 13px; color: var(--text-muted); line-height: 1.8; }
+
+/* ---------- 人机验证提示条 ---------- */
+
+.challenge-bar {
+  display: flex; align-items: center; gap: 10px;
+  padding: 9px 20px;
+  background: var(--warning-dim);
+  border-bottom: 1px solid rgba(210, 153, 34, .35);
+}
+.challenge-icon { color: var(--warning); font-size: 15px; }
+.challenge-text { flex: 1; font-size: 13px; color: var(--warning); }

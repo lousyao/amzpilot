@@ -38,9 +38,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-logger = logging.getLogger("amz_scout")
+logger = logging.getLogger("amzpilot")
 
-APP_TITLE = "AMZ 选品库 服务管理控制台"
+APP_TITLE = "AmzPilot 选品库 服务管理控制台"
 
 
 class StatusDot(QWidget):
@@ -218,7 +218,7 @@ class ControlPanel(QMainWindow):
         try:
             from app.core.config import LOG_DIR
 
-            log_file = LOG_DIR / "amz_scout.log"
+            log_file = LOG_DIR / "amzpilot.log"
             if not log_file.exists():
                 return
             lines = log_file.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -364,7 +364,7 @@ class ControlPanel(QMainWindow):
                     follow_redirects=True,
                     headers={
                         "Accept": "application/vnd.github+json",
-                        "User-Agent": "amzscout",
+                        "User-Agent": "amzpilot",
                     },
                 )
                 if resp.status_code != 200:

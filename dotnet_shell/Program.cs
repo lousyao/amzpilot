@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -9,10 +10,10 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-namespace AMZScout
+namespace AmzPilot
 {
     /// <summary>
-    /// AMZ 选品库 —— 服务管理控制台。
+    /// AmzPilot 选品库 —— 服务管理控制台。
     ///
     /// 职责边界：面板【不持有】业务逻辑，只做四件事：
     ///   1. 准备运行环境（首次运行下载便携版 Python + 后端包 + 浏览器内核）
@@ -40,11 +41,11 @@ namespace AMZScout
 
             // 单实例检查：已运行则提示并退出
             bool createdNew;
-            instanceMutex = new Mutex(true, @"Local\AMZScout-Panel", out createdNew);
+            instanceMutex = new Mutex(true, @"Local\AmzPilot-Panel", out createdNew);
             if (!createdNew)
             {
                 MessageBox.Show(
-                    "AMZ 选品库控制台已在运行，请勿重复启动。",
+                    "AmzPilot 选品库控制台已在运行，请勿重复启动。",
                     "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
@@ -68,7 +69,7 @@ namespace AMZScout
                     RunCommand(cmd);
                     break;
                 default:
-                    Console.WriteLine("用法: AMZScout.exe -c start|stop|update");
+                    Console.WriteLine("用法: AmzPilot.exe -c start|stop|update");
                     break;
             }
         }
@@ -131,7 +132,7 @@ namespace AMZScout
 
         public MainForm()
         {
-            Text = "AMZ 选品库 服务管理控制台";
+            Text = "AmzPilot 选品库 服务管理控制台";
             Width = 700;
             Height = 500;
             MinimumSize = new Size(640, 440);
@@ -140,10 +141,24 @@ namespace AMZScout
 
             BuildUi();
 
-            _timer.Interval = 2000;
-            _timer.Tick += (s, e) => RefreshStatus();
+            // 🔴 关键：句柄必须由 UI 线程创建。
+            //    后台线程的 BeginInvoke 依赖句柄归属本线程才能正确封送；
+            //    句柄若在后台线程创建，窗口消息无人处理 —— 表现为界面卡死、日志不显示。
+            if (!IsHandleCreated)
+            {
+                CreateHandle();
+                CreateControl();
+            }
+
+            // 间隔不低于 3 秒：太短会加剧网络与 UI 压力
+            _timer.Interval = Math.Max(3000, 3000);
+            // 🔴 关键：刷新必须是【异步】的。
+            //    早期版本在 UI 线程上同步等 HTTP（GetAwaiter().GetResult()），
+            //    网络一慢（Win10 上 TLS 握手 / 后端未启动时等满 3 秒超时）
+            //    整个界面就卡住无法操作 —— 表现为「exe 卡死」。
+            _timer.Tick += async (s, e) => await RefreshStatusAsync();
             _timer.Start();
-            Shown += (s, e) => RefreshStatus();
+            Shown += async (s, e) => await RefreshStatusAsync();
         }
 
         private void BuildUi()
@@ -164,7 +179,7 @@ namespace AMZScout
             // ---- 标题 ----
             var title = new Label
             {
-                Text = "AMZ 选品库 服务管理控制台",
+                Text = "AmzPilot 选品库 服务管理控制台",
                 Dock = DockStyle.Fill,
                 TextAlign = ContentAlignment.MiddleCenter,
                 Font = new Font("Microsoft YaHei UI", 13F, FontStyle.Bold),
@@ -259,9 +274,9 @@ namespace AMZScout
 
         // ---------------- 状态刷新 ----------------
 
-        private void RefreshStatus()
+        private async Task RefreshStatusAsync()
         {
-            var (running, error, detail) = Runtime.QueryStatus();
+            var (running, error, detail) = await Runtime.QueryStatusAsync();
             _statusDot.ForeColor = running
                 ? Color.FromArgb(63, 185, 80)
                 : (error != null ? Color.FromArgb(248, 81, 73) : Color.Gray);
@@ -274,33 +289,121 @@ namespace AMZScout
             PullLog();
         }
 
+        private long _logOffset = -1;
+
         private void PullLog()
         {
             try
             {
-                var logFile = Path.Combine(Runtime.LogDir, "amz_scout.log");
+                var logFile = Path.Combine(Runtime.LogDir, "amzpilot.log");
                 if (!File.Exists(logFile)) return;
-                var lines = File.ReadAllLines(logFile);
-                var filtered = lines
-                    .Where(l => !l.Contains("httpx:") && !l.Contains("HTTP Request:"))
-                    .ToArray();
-                // .NET Framework 4.8 没有 TakeLast，手动取尾部 200 行
-                if (filtered.Length > 200)
+
+                var info = new FileInfo(logFile);
+                // 🔴 增量读取：只读新追加的部分。
+                //    全量重读在日志变大时会卡住 UI（Win10 上尤其明显）。
+                long offset = _logOffset < 0 ? Math.Max(0, info.Length - 65536) : _logOffset;
+                if (info.Length < offset)
                 {
-                    filtered = filtered.Skip(filtered.Length - 200).ToArray();
+                    offset = 0;   // 日志被截断（服务重启），从头读
                 }
-                if (filtered.Length == 0) return;
-                _logBox.Text = string.Join(Environment.NewLine, filtered);
-                _logBox.SelectionStart = _logBox.TextLength;
-                _logBox.ScrollToCaret();
+
+                using (var fs = new FileStream(
+                    logFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    fs.Seek(offset, SeekOrigin.Begin);
+                    using (var reader = new StreamReader(fs, Encoding.UTF8))
+                    {
+                        string chunk = reader.ReadToEnd();
+                        _logOffset = fs.Position;
+
+                        var lines = chunk
+                            .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                            .Where(l => !l.Contains("httpx:") && !l.Contains("HTTP Request:"))
+                            .ToArray();
+                        if (lines.Length == 0) return;
+
+                        foreach (var line in lines)
+                        {
+                            _logBox.AppendText(line + Environment.NewLine);
+                        }
+                        // 限制总行数，超了就裁掉前面的
+                        if (_logBox.Lines.Length > 500)
+                        {
+                            _logBox.Lines = _logBox.Lines
+                                .Skip(_logBox.Lines.Length - 300).ToArray();
+                        }
+                        _logBox.SelectionStart = _logBox.TextLength;
+                        _logBox.ScrollToCaret();
+                    }
+                }
             }
             catch { }
         }
 
+        // 🔴 日志批量缓冲（照搬成熟实现的做法）：
+        //    逐行 BeginInvoke 在海量输出时会灌满 UI 消息队列，
+        //    窗口长时间无法处理消息而显示"无响应"——这就是卡死的真正原因。
+        //    正确做法：后台线程先把条目合并进缓冲，只在「没有挂起刷新时」排一条封送消息，
+        //    UI 线程一次消费一批。
+        private static readonly object LogBatchLock = new object();
+        private static readonly List<string> LogBatch = new List<string>();
+        private static bool _logFlushPending;   // 单飞防抖：任意时刻最多一条挂起刷新
+        private const int MaxFlushItems = 500;  // 单批条数上限：防止一次封送过多阻塞 UI
+
         private void AppendLog(string message)
         {
-            var stamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
-            _logBox.AppendText($"[{stamp}] {message}{Environment.NewLine}");
+            var line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {message}";
+
+            if (InvokeRequired)
+            {
+                // 后台线程：先合并进缓冲，仅在没有挂起刷新时排一条封送消息
+                bool shouldFlush = false;
+                lock (LogBatchLock)
+                {
+                    LogBatch.Add(line);
+                    if (!_logFlushPending)
+                    {
+                        _logFlushPending = true;
+                        shouldFlush = true;
+                    }
+                }
+                if (shouldFlush)
+                {
+                    try { BeginInvoke(new Action(FlushLogBatch)); }
+                    catch { _logFlushPending = false; }   // 面板退出中，静默丢弃
+                }
+                return;
+            }
+
+            // UI 线程：直接追加
+            if (_logBox == null) return;
+            _logBox.AppendText(line + Environment.NewLine);
+            _logBox.SelectionStart = _logBox.TextLength;
+            _logBox.ScrollToCaret();
+        }
+
+        /// <summary>批量刷新合并日志（仅 UI 线程执行）。</summary>
+        private void FlushLogBatch()
+        {
+            List<string> batch;
+            lock (LogBatchLock)
+            {
+                batch = new List<string>(LogBatch);
+                LogBatch.Clear();
+                _logFlushPending = false;
+            }
+            if (batch.Count == 0 || _logBox == null) return;
+
+            if (batch.Count > MaxFlushItems)
+            {
+                batch = batch.Skip(batch.Count - MaxFlushItems).ToArray().ToList();
+            }
+            _logBox.AppendText(string.Join(Environment.NewLine, batch) + Environment.NewLine);
+
+            if (_logBox.Lines.Length > 500)
+            {
+                _logBox.Lines = _logBox.Lines.Skip(_logBox.Lines.Length - 300).ToArray();
+            }
             _logBox.SelectionStart = _logBox.TextLength;
             _logBox.ScrollToCaret();
         }
@@ -346,7 +449,7 @@ namespace AMZScout
                 finally
                 {
                     _preparing = false;
-                    BeginInvoke(new Action(RefreshStatus));
+                    BeginInvoke(new Action(async () => await RefreshStatusAsync()));
                 }
             });
         }

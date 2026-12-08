@@ -25,7 +25,7 @@ from typing import Any, Dict, Optional
 from app.core.config import BASE_DIR, config
 
 GITHUB_API = "https://api.github.com"
-REPO_SLUG = "lousyao/amzscout"  # 仓库地址（owner/repo）
+REPO_SLUG = "lousyao/amzpilot"  # 仓库地址（owner/repo）
 RELEASES_URL = f"{GITHUB_API}/repos/{REPO_SLUG}/releases/latest"
 
 
@@ -97,7 +97,7 @@ def check_update(timeout: int = 15) -> UpdateInfo:
             follow_redirects=True,
             headers={
                 "Accept": "application/vnd.github+json",
-                "User-Agent": "amzscout",
+                "User-Agent": "amzpilot",
             },
         )
         if resp.status_code != 200:
@@ -164,7 +164,7 @@ def download_update(
     if not info.asset_url:
         raise RuntimeError("该版本没有可下载的 Windows 资产")
 
-    tmp_dir = Path(tempfile.gettempdir()) / "amz_scout_update"
+    tmp_dir = Path(tempfile.gettempdir()) / "amzpilot_update"
     tmp_dir.mkdir(parents=True, exist_ok=True)
     target = tmp_dir / info.asset_name
 

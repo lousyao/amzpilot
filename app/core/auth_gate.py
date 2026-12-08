@@ -17,7 +17,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from app.api.dependencies import TOKEN_COOKIE
 from app.core.auth import decode_token
 
-logger = logging.getLogger("amz_scout")
+logger = logging.getLogger("amzpilot")
 
 # 免登录路径前缀
 PUBLIC_PREFIXES = (

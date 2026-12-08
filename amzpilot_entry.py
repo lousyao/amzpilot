@@ -1,4 +1,4 @@
-"""AMZ 选品库 —— 打包入口。
+"""AmzPilot 选品库 —— 打包入口。
 
 **双击 exe 的行为**（与同类桌面控制面板一致）：
 1. 弹出图形控制面板（无控制台窗口）
@@ -7,9 +7,9 @@
 
 命令行用法（无面板，直接跑服务）::
 
-    AMZScout.exe --service              # 直接以服务模式运行（无窗口）
-    AMZScout.exe --service --console    # 同上，但保留控制台输出
-    AMZScout.exe -c start|stop|restart|update
+    AmzPilot.exe --service              # 直接以服务模式运行（无窗口）
+    AmzPilot.exe --service --console    # 同上，但保留控制台输出
+    AmzPilot.exe -c start|stop|restart|update
 """
 
 from __future__ import annotations

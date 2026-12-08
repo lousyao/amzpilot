@@ -217,7 +217,7 @@ class ConfigDialog(QDialog):
                 url,
                 timeout=15,
                 follow_redirects=True,
-                headers={"Accept": "application/vnd.github+json", "User-Agent": "amzscout"},
+                headers={"Accept": "application/vnd.github+json", "User-Agent": "amzpilot"},
             )
             if resp.status_code != 200:
                 self.notes.append(f"检查失败：HTTP {resp.status_code}")

@@ -50,7 +50,7 @@ def cmd_info(_args: argparse.Namespace) -> int:
     import sqlite3
 
     print("=" * 62)
-    print("AMZ 选品库 —— 环境状态")
+    print("AmzPilot 选品库 —— 环境状态")
     print("=" * 62)
     current = os.environ.get("AMZ_SCOUT_ENV", "dev")
     print(f"当前环境（AMZ_SCOUT_ENV）：{current}\n")
@@ -58,7 +58,7 @@ def cmd_info(_args: argparse.Namespace) -> int:
     for env in ("dev", "test", "prod"):
         data_dir = _env_data_dir(env)
         log_dir = _env_log_dir(env)
-        db = data_dir / "amz_scout.db"
+        db = data_dir / "amzpilot.db"
         marker = " ← 当前" if env == current else ""
 
         print(f"[{env}]{marker}")
@@ -145,7 +145,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="AMZ 选品库 环境管理")
+    parser = argparse.ArgumentParser(description="AmzPilot 选品库 环境管理")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_info = sub.add_parser("info", help="查看各环境状态")

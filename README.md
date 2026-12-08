@@ -1,4 +1,4 @@
-# AMZ 选品库
+# AmzPilot 选品库
 
 Amazon 美国站 **New Releases 榜单**实时采集 + **规则化选品**系统。本地运行，24 小时常驻。
 
@@ -21,7 +21,7 @@ Amazon 美国站 **New Releases 榜单**实时采集 + **规则化选品**系统
 ### 1. 安装依赖
 
 ```bash
-cd amz_scout
+cd amzpilot
 python -m pip install -r requirements.txt
 ```
 
@@ -174,8 +174,8 @@ git push origin v1.0.1
 ```
 
 构建完成后 Release 里会有两个附件：
-- `AMZScout-Windows.zip` —— **推荐**，整个程序目录（含浏览器内核），解压即用
-- `AMZScout.exe` —— 精简版，仅主程序，首次运行会自动下载内核
+- `AmzPilot-Windows.zip` —— **推荐**，整个程序目录（含浏览器内核），解压即用
+- `AmzPilot.exe` —— 精简版，仅主程序，首次运行会自动下载内核
 
 ### 本地打包
 
@@ -192,20 +192,20 @@ python build.py --no-browser          # 完整 exe 版（含 Python 运行时，
 # 下载便携版 SDK（约 220MB）
 curl -L -o sdk.zip https://builds.dotnet.microsoft.com/dotnet/Sdk/8.0.428/dotnet-sdk-8.0.428-win-x64.zip
 # 解压后用 sdk/dotnet.exe 编译
-dotnet publish dotnet_shell\AMZScout.csproj -c Release -o dist_shell
+dotnet publish dotnet_shell\AmzPilot.csproj -c Release -o dist_shell
 ```
 
 产物在 `dist/`：
 
 ```
 dist/
-├── AMZScout.exe        # 双击运行
+├── AmzPilot.exe        # 双击运行
 ├── runtime/browsers/   # Chromium 内核（--no-browser 时无）
 ├── data/               # 数据库 + 配置（升级 exe 不丢数据）
 └── logs/               # 运行日志
 ```
 
-同时生成 `AMZScout-Windows.zip` —— 整个程序目录的分发包，用户解压一次全部就位。
+同时生成 `AmzPilot-Windows.zip` —— 整个程序目录的分发包，用户解压一次全部就位。
 
 **数据目录在 exe 同级**，不是临时释放目录 —— 升级 exe 时数据不丢。
 
@@ -223,8 +223,8 @@ dist/
 ### 部署到其他设备（Windows）
 
 ```
-D:\AMZScout\
-├── AMZScout.exe        # 双击运行
+D:\AmzPilot\
+├── AmzPilot.exe        # 双击运行
 ├── runtime/browsers/   # Chromium 内核（可选；无则首启自动下载）
 ├── data/               # 数据库 + 配置（升级不丢数据）
 ├── logs/               # 运行日志
@@ -239,16 +239,16 @@ D:\AMZScout\
 **命令行控制**：
 
 ```cmd
-AMZScout.exe -c start      :: 启动服务
-AMZScout.exe -c stop       :: 优雅停止（先收尾再退出）
-AMZScout.exe -c restart    :: 重启
-AMZScout.exe -c update     :: 检查并下载新版本
+AmzPilot.exe -c start      :: 启动服务
+AmzPilot.exe -c stop       :: 优雅停止（先收尾再退出）
+AmzPilot.exe -c restart    :: 重启
+AmzPilot.exe -c update     :: 检查并下载新版本
 ```
 
 **建议用计划任务开机自启**：
 
 ```cmd
-schtasks /create /tn "AMZ选品库" /tr "D:\AMZScout\AMZScout.exe" /sc onlogon
+schtasks /create /tn "AmzPilot 选品库" /tr "D:\AmzPilot\AmzPilot.exe" /sc onlogon
 ```
 
 程序带系统托盘（关窗口不停服务），菜单含「打开 / 立即采集 / 退出」。
@@ -270,7 +270,7 @@ schtasks /create /tn "AMZ选品库" /tr "D:\AMZScout\AMZScout.exe" /sc onlogon
 
 ## 发布到 GitHub
 
-仓库：<https://github.com/lousyao/amzscout>
+仓库：<https://github.com/lousyao/amzpilot>
 
 ```bash
 git add -A
@@ -285,7 +285,7 @@ git push origin v1.0.1   # 触发自动构建 + Release
 ## 目录结构
 
 ```
-amz_scout/
+amzpilot/
 ├── app/
 │   ├── main.py              FastAPI 入口 + APScheduler 生命周期
 │   ├── core/

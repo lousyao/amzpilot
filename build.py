@@ -96,7 +96,7 @@ def build_dotnet_shell(dotnet: str = "") -> Optional[Path]:
     if not Path(dotnet).exists():
         return None
 
-    project = BASE_DIR / "dotnet_shell" / "AMZScout.csproj"
+    project = BASE_DIR / "dotnet_shell" / "AmzPilot.csproj"
     if not project.exists():
         return None
 
@@ -122,7 +122,7 @@ def build_dotnet_shell(dotnet: str = "") -> Optional[Path]:
             print("  ", line[:180])
         return None
 
-    exe = out_dir / "AMZScout.exe"
+    exe = out_dir / "AmzPilot.exe"
     if exe.exists():
         print(f"[完成] .NET 瘦壳 {exe.name}（{exe.stat().st_size // 1024} KB）")
         return exe
@@ -153,7 +153,7 @@ def build_shell(args: argparse.Namespace) -> None:
     cmd = [
         sys.executable, "-m", "PyInstaller",
         "--noconfirm", "--clean",
-        "--name", "AMZScout",
+        "--name", "AmzPilot",
         "--distpath", str(SHELL_DIR),
         "--workpath", str(BUILD_DIR),
         "--specpath", str(BUILD_DIR),
@@ -273,7 +273,7 @@ def build(args: argparse.Namespace) -> None:
         "--noconfirm",
         "--clean",
         "--name",
-        "AMZScout",
+        "AmzPilot",
         "--distpath",
         str(DIST_DIR),
         "--workpath",
@@ -344,7 +344,7 @@ def build(args: argparse.Namespace) -> None:
     if ICON.exists():
         cmd += ["--icon", str(ICON)]
 
-    cmd.append(str(BASE_DIR / "amz_scout_entry.py"))
+    cmd.append(str(BASE_DIR / "amzpilot_entry.py"))
 
     run(cmd)
 
@@ -364,7 +364,7 @@ def build(args: argparse.Namespace) -> None:
         else:
             size = item.stat().st_size / 1024 / 1024
             print(f"  [文件] {item.name}  ({size:.1f} MB)")
-    zip_file = BASE_DIR / "AMZScout-Windows.zip"
+    zip_file = BASE_DIR / "AmzPilot-Windows.zip"
     if zip_file.exists():
         print(f"  [分发包] {zip_file.name} ({zip_file.stat().st_size / 1024 / 1024:.0f} MB)")
     print("=" * 62)
@@ -373,17 +373,17 @@ def build(args: argparse.Namespace) -> None:
 def make_backend_package() -> Optional[Path]:
     """打包后端程序包（瘦壳运行时下载的对象）。
 
-    内容：app/ + web/ + run.py + amz_scout_backend.py + requirements.txt
+    内容：app/ + web/ + run.py + amzpilot_backend.py + requirements.txt
     解压后直接用便携版 Python 启动即可。
     """
-    out = BASE_DIR / "AMZScout-backend.zip"
+    out = BASE_DIR / "AmzPilot-backend.zip"
     if out.exists():
         out.unlink(missing_ok=True)
 
     include_dirs = ["app", "web"]
     include_files = [
         "run.py",
-        "amz_scout_backend.py",
+        "amzpilot_backend.py",
         "requirements.txt",
     ]
 
@@ -422,7 +422,7 @@ def make_distribution_zip() -> Optional[Path]:
     if not DIST_DIR.exists():
         return None
 
-    zip_path = BASE_DIR / "AMZScout-Windows.zip"
+    zip_path = BASE_DIR / "AmzPilot-Windows.zip"
     if zip_path.exists():
         zip_path.unlink(missing_ok=True)
 
@@ -430,7 +430,7 @@ def make_distribution_zip() -> Optional[Path]:
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         for path in sorted(DIST_DIR.rglob("*")):
             if path.is_file():
-                arcname = Path("AMZScout") / path.relative_to(DIST_DIR)
+                arcname = Path("AmzPilot") / path.relative_to(DIST_DIR)
                 zf.write(path, arcname)
 
     size_mb = zip_path.stat().st_size / 1024 / 1024
@@ -449,7 +449,7 @@ def bundle_browser() -> None:
     - exe 体积会膨胀到 500MB+，杀毒软件误报率大幅上升。
 
     正确形态：
-        dist/AMZScout.exe
+        dist/AmzPilot.exe
         dist/runtime/browsers/...    ← 内核目录
     用户解压整个目录后双击 exe 即可，不用再单独处理内核。
     """
@@ -514,7 +514,7 @@ def make_browser_zip() -> Optional[Path]:
     print(f"内核 zip 完成（{zip_path.stat().st_size / 1024 / 1024:.0f} MB）")
     return zip_path
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="AMZ 选品库打包脚本")
+    parser = argparse.ArgumentParser(description="AmzPilot 选品库打包脚本")
     parser.add_argument(
         "--no-browser", action="store_true", help="不打包浏览器内核（需目标机已装 Chrome）"
     )
