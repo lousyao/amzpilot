@@ -60,6 +60,21 @@ def ensure_pyinstaller() -> None:
         run([sys.executable, "-m", "pip", "install", "pyinstaller"])
 
 
+def _has_dotnet_sdk(dotnet: str) -> bool:
+    """检查该 dotnet 是否真的装了 SDK（只有运行时的不算）。
+
+    `dotnet --list-sdks` 无输出 = 只有运行时，无法编译。
+    """
+    try:
+        result = subprocess.run(
+            [dotnet, "--list-sdks"],
+            capture_output=True, text=True, timeout=60,
+        )
+        return bool((result.stdout or "").strip())
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def build_dotnet_shell(dotnet: str = "") -> Optional[Path]:
     """用 .NET SDK 编译瘦壳（net48 → 几十 KB 的 exe）。
 
@@ -92,9 +107,11 @@ def build_dotnet_shell(dotnet: str = "") -> Optional[Path]:
     env = dict(os.environ)
     env["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1"
     env["DOTNET_NOLOGO"] = "1"
+    # 🔴 便携版 SDK 必须告知 DOTNET_ROOT，否则 dotnet 找不到自身运行时而失败
+    env["DOTNET_ROOT"] = str(Path(dotnet).resolve().parent)
     result = subprocess.run(
         [dotnet, "publish", str(project), "-c", "Release", "-o", str(out_dir)],
-        capture_output=True, text=True, env=env, timeout=1800,
+        capture_output=True, text=True, env=env, timeout=1800, cwd=str(BASE_DIR),
     )
     if result.returncode != 0:
         errs = [
@@ -200,11 +217,17 @@ def build(args: argparse.Namespace) -> None:
         # 优先 .NET 瘦壳（几十 KB）；没有 SDK 时退回 PyInstaller 版
         dotnet = os.environ.get("DOTNET_PATH", "")
         if not dotnet:
-            for cand in (
+            # 🔴 查找顺序有讲究：
+            #    项目内便携 SDK 优先 —— 系统里可能只有 dotnet 运行时（无 SDK），
+            #    那个 dotnet.exe 跑 publish 会直接失败，然后错误地回退到 PyInstaller。
+            #    所以每个候选都要用 `dotnet --list-sdks` 验证确实装了 SDK。
+            candidates = [
+                str(BASE_DIR / ".toolchain" / "dotnet-sdk" / "dotnet.exe"),
                 "C:/Program Files/dotnet/dotnet.exe",
                 "C:/Program Files (x86)/dotnet/dotnet.exe",
-            ):
-                if Path(cand).exists():
+            ]
+            for cand in candidates:
+                if Path(cand).exists() and _has_dotnet_sdk(cand):
                     dotnet = cand
                     break
         if dotnet:

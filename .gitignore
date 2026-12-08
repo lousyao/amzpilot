@@ -74,3 +74,6 @@ scripts/_*.py
 dotnet_shell/bin/
 dotnet_shell/obj/
 dist_shell/
+
+# ---------- 本地工具链（便携 .NET SDK 等）----------
+.toolchain/
