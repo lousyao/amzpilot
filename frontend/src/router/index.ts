@@ -1,5 +1,4 @@
 import { createRouter, createWebHashHistory, type RouteLocationNormalized } from 'vue-router'
-import { useAuthStore } from '@/stores'
 
 /**
  * AmzPilot 路由。
@@ -17,9 +16,8 @@ const router = createRouter({
     {
       path: '/',
       redirect: () => {
-        const authStore = useAuthStore()
-        if (!authStore.token) return '/login'
-        return '/dashboard'
+        // 同样读 localStorage 实时值，避免与 Pinia 内存缓存不同步
+        return localStorage.getItem('amzpilot_token') ? '/dashboard' : '/login'
       },
     },
     {
@@ -103,8 +101,12 @@ const router = createRouter({
 
 // 认证守卫
 router.beforeEach((to: RouteLocationNormalized, from, next) => {
-  const authStore = useAuthStore()
-  const isAuthenticated = !!authStore.token
+  // 🔴 直接读 localStorage 实时值，不用 Pinia 内存缓存。
+  //    复用标签页时若外部清了 localStorage（或 cookie 过期），
+  //    authStore.token 仍是旧值 → 守卫会把已登出的用户留在 dashboard，
+  //    或把已登录用户反复弹回 login —— 表现就是「点登录无反应」。
+  const token = localStorage.getItem('amzpilot_token') || ''
+  const isAuthenticated = !!token
 
   if (to.meta.requiresAuth && !isAuthenticated) {
     next('/login')

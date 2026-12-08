@@ -70,15 +70,12 @@ async function runNow() {
 
     <!-- 👉 Nav Items（垂直导航内容） -->
     <template #vertical-nav-content>
+      <!-- 🔴 MP 的 VerticalNavLink 只接受 item prop（见 @layouts/components/VerticalNavLink.vue）。
+           之前散传 to/title/icon → 链接为空 → 侧栏菜单全是空的。照抄 MP 的 :item="item"。 -->
       <VerticalNavSectionTitle>选品</VerticalNavSectionTitle>
       <template v-for="item in menus" :key="item.to">
         <VerticalNavSectionTitle v-if="item.header">{{ item.header }}</VerticalNavSectionTitle>
-        <VerticalNavLink
-          :to="item.to"
-          :title="item.title"
-          :icon="item.icon"
-          :icon-color="item.iconColor"
-        />
+        <VerticalNavLink :item="item" />
       </template>
     </template>
 

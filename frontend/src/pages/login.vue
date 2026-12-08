@@ -11,6 +11,7 @@ const loading = ref(false)
 const error = ref('')
 
 async function submit() {
+  if (loading.value) return  // 🔴 防重复点击：loading 中忽略后续点击
   if (!name.value || !password.value) {
     error.value = '请输入用户名与密码'
     return
@@ -19,13 +20,16 @@ async function submit() {
   error.value = ''
   try {
     await authStore.login(name.value, password.value)
-    location.hash = '#/dashboard'
+    // 🔴 用 router.push 而非 location.hash，让守卫与路由状态一致
+    await router.push('/dashboard')
   } catch (e: any) {
-    error.value = e?.message || '登录失败'
+    error.value = e?.message || '登录失败（请检查用户名密码或服务状态）'
   } finally {
     loading.value = false
   }
 }
+
+const router = useRouter()
 </script>
 
 <template>

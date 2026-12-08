@@ -5,6 +5,7 @@
  * 排版沿用 MoviePilot 的 dashboard：GridStack 拖拽网格 + 可持久化的卡片布局，
  * 卡片内容换成选品库自己的统计。
  */
+import { defineAsyncComponent } from 'vue'
 import { GridStack } from 'gridstack'
 import type { GridStackNode } from 'gridstack'
 import 'gridstack/dist/gridstack.min.css'
@@ -16,10 +17,10 @@ const LAYOUT_KEY = 'AMZPILOT_DASHBOARD_LAYOUT'
 
 /** 卡片定义：id / 标题 / 列宽 / 行高 / 组件 */
 const CARDS = [
-  { id: 'selection', x: 0, y: 0, w: 6, h: 4, comp: () => import('@/views/dashboard/AnalyticsSelection.vue') },
-  { id: 'quota', x: 6, y: 0, w: 6, h: 4, comp: () => import('@/views/dashboard/AnalyticsQuota.vue') },
-  { id: 'rankings', x: 0, y: 4, w: 8, h: 9, comp: () => import('@/views/dashboard/DashboardRankings.vue') },
-  { id: 'runs', x: 8, y: 4, w: 4, h: 9, comp: () => import('@/views/dashboard/DashboardRuns.vue') },
+  { id: 'selection', x: 0, y: 0, w: 6, h: 4, comp: defineAsyncComponent(() => import('@/views/dashboard/AnalyticsSelection.vue')) },
+  { id: 'quota', x: 6, y: 0, w: 6, h: 4, comp: defineAsyncComponent(() => import('@/views/dashboard/AnalyticsQuota.vue')) },
+  { id: 'rankings', x: 0, y: 4, w: 8, h: 9, comp: defineAsyncComponent(() => import('@/views/dashboard/DashboardRankings.vue')) },
+  { id: 'runs', x: 8, y: 4, w: 4, h: 9, comp: defineAsyncComponent(() => import('@/views/dashboard/DashboardRuns.vue')) },
 ]
 
 /** 拖拽后把布局存到 localStorage */

@@ -4,6 +4,9 @@ import '@/@core/utils/compatibility'
 
 import { createApp } from 'vue'
 import vuetify from '@/plugins/vuetify'
+// 🔴 MP 的 VerticalNav 等布局组件调用 useI18n()，必须装 i18n 插件，
+//    否则组件渲染抛错 → 整个侧栏消失（登录后没菜单可点）。
+import i18n from '@/plugins/i18n'
 import router from '@/router'
 import pinia from '@/stores'
 
@@ -23,6 +26,7 @@ const app = createApp(App)
 
 app.use(pinia)
 app.use(vuetify)
+app.use(i18n)
 app.use(router)
 
 app.component('VDialogCloseBtn', DialogCloseBtn)

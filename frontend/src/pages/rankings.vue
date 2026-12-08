@@ -2,7 +2,7 @@
 /**
  * New Releases 榜单 —— 主图 + 销量 + 单价 + 基础信息。
  */
-import { fetchRankings, fetchSelection, type ProductItem } from '@/api/selection'
+import { addWatchItem, fetchRankings, fetchSelection, type ProductItem } from '@/api/selection'
 
 const items = ref<ProductItem[]>([])
 const loading = ref(true)
@@ -35,6 +35,32 @@ const filtered = computed(() => {
   )
 })
 
+const addedAsins = ref<Set<string>>(new Set())
+const toast = ref('')
+const showToast = ref(false)
+
+/** 加入选品库（榜单 → 选品库联动） */
+async function addToWatch(item: ProductItem) {
+  try {
+    await addWatchItem({
+      asin: item.asin,
+      title: item.title,
+      source: 'ranking',
+      price: item.price ?? null,
+      rating: item.rating ?? null,
+      image_url: item.image_url,
+    })
+    addedAsins.value = new Set([...addedAsins.value, item.asin])
+    toast.value = `已加入选品库：${item.asin}`
+    showToast.value = true
+    setTimeout(() => { showToast.value = false }, 2500)
+  } catch (error: any) {
+    toast.value = error?.message || '加入失败'
+    showToast.value = true
+    setTimeout(() => { showToast.value = false }, 3000)
+  }
+}
+
 async function load() {
   loading.value = true
   try {
@@ -57,6 +83,7 @@ onMounted(async () => {
 
 <template>
   <div>
+    <VSnackbar v-model="showToast" :timeout="2500" location="top" color="success">{{ toast }}</VSnackbar>
     <div class="d-flex align-center justify-space-between mb-4 flex-wrap ga-2">
       <div>
         <h1 class="text-h5 font-weight-bold">New Releases 榜单</h1>
@@ -122,6 +149,19 @@ onMounted(async () => {
           <VChip v-else-if="item.stock && item.stock > 0" size="x-small" variant="tonal" color="warning">
             仅剩 {{ item.stock }}
           </VChip>
+        </VCardText>
+        <VCardText class="pt-0 pb-2">
+          <VBtn
+            size="x-small"
+            variant="tonal"
+            :color="addedAsins.has(item.asin) ? 'success' : 'primary'"
+            block
+            :prepend-icon="addedAsins.has(item.asin) ? 'mdi-check' : 'mdi-bookmark-plus-outline'"
+            :disabled="addedAsins.has(item.asin)"
+            @click="addToWatch(item)"
+          >
+            {{ addedAsins.has(item.asin) ? '已加入选品库' : '加入选品库' }}
+          </VBtn>
         </VCardText>
       </VCard>
     </div>

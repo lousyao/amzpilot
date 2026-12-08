@@ -6,7 +6,7 @@
  *    改为浏览【后端采集好的数据】：
  *    左侧是复刻亚马逊站点的类目树菜单，右侧是商品网格。
  */
-import { fetchCategoryTree, fetchRankings, type CategoryTreeNode, type ProductItem } from '@/api/selection'
+import { fetchCategoryTree, fetchRankings, fetchSites, type CategoryTreeNode, type ProductItem } from '@/api/selection'
 import CategoryTree from '@/components/selection/CategoryTree.vue'
 
 const tree = ref<CategoryTreeNode[]>([])
@@ -15,6 +15,18 @@ const selected = ref<string | null>(null)
 const loading = ref(false)
 const treeLoading = ref(true)
 const keyword = ref('')
+
+// 国家站点下拉（为未来多站点打基础）
+const sites = ref<any[]>([])
+const currentSite = ref<string>('us')
+async function loadSites() {
+  try {
+    sites.value = ((await fetchSites()) || []).filter((s: any) => s.enabled)
+    if (!sites.value.some((s: any) => s.key === currentSite.value) && sites.value.length) {
+      currentSite.value = sites.value[0].key
+    }
+  } catch { /* 忽略 */ }
+}
 
 /** 树接口（后端提供全站子类目树） */
 async function loadTree() {
@@ -57,6 +69,7 @@ const filteredItems = computed<ProductItem[]>(() => {
 watch(selected, loadItems)
 
 onMounted(async () => {
+  await loadSites()
   await loadTree()
   await loadItems()
 })
@@ -76,14 +89,25 @@ function formatPrice(value?: number | null) {
           浏览后端采集好的数据 · 共 {{ items.length }} 个商品
         </p>
       </div>
-      <VTextField
-        v-model="keyword"
-        density="compact"
-        hide-details
-        placeholder="搜索当前类目内的商品"
-        style="min-width: 14rem"
-        clearable
-      />
+      <div class="d-flex ga-2 align-center">
+        <VSelect
+          v-model="currentSite"
+          :items="sites.map((s: any) => ({ title: s.name, value: s.key }))"
+          density="compact"
+          hide-details
+          style="min-width: 10rem"
+          prepend-inner-icon="mdi-earth"
+          label="站点"
+        />
+        <VTextField
+          v-model="keyword"
+          density="compact"
+          hide-details
+          placeholder="搜索当前类目内的商品"
+          style="min-width: 14rem"
+          clearable
+        />
+      </div>
     </div>
 
     <VProgressLinear v-if="treeLoading || loading" indeterminate color="primary" class="mb-4" />
