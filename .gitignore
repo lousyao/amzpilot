@@ -69,3 +69,8 @@ scripts/_*.py
 参考项目/
 *参考项目*
 *对照*.md
+
+# ---------- .NET 构建中间物 ----------
+dotnet_shell/bin/
+dotnet_shell/obj/
+dist_shell/

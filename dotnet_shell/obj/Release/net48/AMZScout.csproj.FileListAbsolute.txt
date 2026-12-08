@@ -1,8 +1,0 @@
-D:\WorkBuddy\选品\amz_scout\dotnet_shell\bin\Release\net48\AMZScout.exe.config
-D:\WorkBuddy\选品\amz_scout\dotnet_shell\bin\Release\net48\AMZScout.exe
-D:\WorkBuddy\选品\amz_scout\dotnet_shell\obj\Release\net48\AMZScout.csproj.AssemblyReference.cache
-D:\WorkBuddy\选品\amz_scout\dotnet_shell\obj\Release\net48\AMZScout.GeneratedMSBuildEditorConfig.editorconfig
-D:\WorkBuddy\选品\amz_scout\dotnet_shell\obj\Release\net48\AMZScout.AssemblyInfoInputs.cache
-D:\WorkBuddy\选品\amz_scout\dotnet_shell\obj\Release\net48\AMZScout.AssemblyInfo.cs
-D:\WorkBuddy\选品\amz_scout\dotnet_shell\obj\Release\net48\AMZScout.csproj.CoreCompileInputs.cache
-D:\WorkBuddy\选品\amz_scout\dotnet_shell\obj\Release\net48\AMZScout.exe
