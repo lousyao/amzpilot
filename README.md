@@ -180,9 +180,19 @@ git push origin v1.0.1
 ### 本地打包
 
 ```bash
-python build.py                 # 完整打包（含浏览器内核 + 生成 zip）
-python build.py --no-browser    # 体积小，首启自动下载内核
-python build.py --onedir        # 目录模式，启动更快
+python build.py --shell               # 打 .NET 瘦壳（30KB，需 .NET SDK）
+python build.py --backend-package     # 只打后端程序包（128KB）
+python build.py --bundle-browser-only # 只打浏览器内核（207MB）
+python build.py --no-browser          # 完整 exe 版（含 Python 运行时，300MB+）
+```
+
+编译 .NET 瘦壳需要 SDK（免安装版即可，不必装到系统）：
+
+```bash
+# 下载便携版 SDK（约 220MB）
+curl -L -o sdk.zip https://builds.dotnet.microsoft.com/dotnet/Sdk/8.0.428/dotnet-sdk-8.0.428-win-x64.zip
+# 解压后用 sdk/dotnet.exe 编译
+dotnet publish dotnet_shell\AMZScout.csproj -c Release -o dist_shell
 ```
 
 产物在 `dist/`：
