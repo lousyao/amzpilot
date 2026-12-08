@@ -5,6 +5,8 @@ from __future__ import annotations
 from typing import Any, Dict, List
 
 from fastapi import APIRouter, Depends, HTTPException
+
+from app.api.response import Response as ApiResponse, ResponseAPIRouter
 from sqlalchemy.orm import Session
 
 from app.core.config import config
@@ -12,7 +14,7 @@ from app.core.database import get_db, session_scope
 from app.schemas import CategoryCreate, CategoryOut
 from app.services import scout
 
-router = APIRouter()
+router = ResponseAPIRouter()
 
 
 @router.get("/categories", response_model=List[CategoryOut])
@@ -37,7 +39,7 @@ def list_categories(db: Session = Depends(get_db)) -> List[CategoryOut]:
 
 
 @router.post("/categories")
-def add_category(payload: CategoryCreate) -> Dict[str, Any]:
+def add_category(payload: CategoryCreate) -> ApiResponse:
     """新增采集类目。"""
     cats = config.get("categories", default=[]) or []
     if any(c.get("id") == payload.id for c in cats):
@@ -46,11 +48,11 @@ def add_category(payload: CategoryCreate) -> Dict[str, Any]:
     config.replace_section("categories", cats)
     with session_scope() as session:
         scout.sync_categories(session)
-    return {"success": True, "message": f"已添加类目 {payload.name or payload.id}"}
+    return ApiResponse(success=True, message=f"已添加类目 {payload.name or payload.id}")
 
 
 @router.delete("/categories/{category_id}")
-def delete_category(category_id: str) -> Dict[str, Any]:
+def delete_category(category_id: str) -> ApiResponse:
     """删除采集类目。"""
     cats = config.get("categories", default=[]) or []
     new_cats = [c for c in cats if c.get("id") != category_id]
@@ -59,11 +61,9 @@ def delete_category(category_id: str) -> Dict[str, Any]:
     config.replace_section("categories", new_cats)
     with session_scope() as session:
         scout.sync_categories(session)
-    return {"success": True, "message": "已删除类目"}
-
-
+    return ApiResponse(success=True, message="已删除类目")
 @router.patch("/categories/{category_id}/toggle")
-def toggle_category(category_id: str) -> Dict[str, Any]:
+def toggle_category(category_id: str) -> ApiResponse:
     """启用/停用类目。"""
     cats = config.get("categories", default=[]) or []
     found = False
@@ -77,4 +77,4 @@ def toggle_category(category_id: str) -> Dict[str, Any]:
     config.replace_section("categories", cats)
     with session_scope() as session:
         scout.sync_categories(session)
-    return {"success": True, "message": "已更新类目状态"}
+    return ApiResponse(success=True, message="已更新类目状态")

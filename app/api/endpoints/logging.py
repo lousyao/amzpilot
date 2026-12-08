@@ -12,12 +12,14 @@ import json
 from typing import Any, Dict, Iterator, Optional
 
 from fastapi import APIRouter, Depends, Query
+
+from app.api.response import Response as ApiResponse, ResponseAPIRouter
 from fastapi.responses import StreamingResponse
 
 from app.api.dependencies import get_current_user
 from app.core.log_buffer import log_buffer
 
-router = APIRouter()
+router = ResponseAPIRouter()
 
 
 @router.get("/logging/recent")
@@ -28,12 +30,9 @@ def get_recent_logs(
     """最近日志（JSON）。"""
     items = log_buffer.recent(limit)
     return {
-        "success": True,
-        "data": [e.to_dict() for e in items],
+        "items": [e.to_dict() for e in items],
         "count": len(items),
     }
-
-
 @router.get("/logging")
 def stream_logs(
     limit: int = Query(100, ge=0, le=2000),
@@ -65,12 +64,12 @@ def stream_logs(
         headers={
             "Cache-Control": "no-store",
             "X-Accel-Buffering": "no",
-        },
+        }
     )
 
 
 @router.post("/logging/clear")
-def clear_logs(_: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
+def clear_logs(_: Dict[str, Any] = Depends(get_current_user)) -> ApiResponse:
     """清空日志缓冲。"""
     log_buffer.clear()
-    return {"success": True, "message": "日志已清空"}
+    return ApiResponse(success=True, message="日志已清空")

@@ -166,12 +166,20 @@ class SchedulerService:
                         continue
 
                     try:
-                        result = collector.fetch(cat)
+                        # 🔴 用 fetch_sync 而不是 asyncio.run(collector.fetch(...))：
+                        #    Playwright 的页面对象绑定创建它的 event loop，
+                        #    在这里 asyncio.run 会新建一个 loop →
+                        #    报 "Connection closed while reading from the driver"。
+                        #    fetch_sync 把整个抓取流程投递到浏览器运行时的
+                        #    常驻 loop 里执行，页面与 loop 始终一致。
+                        result = collector.fetch_sync(cat)
                     except CaptchaDetected as exc:
                         stats["captcha"] = True
                         stats["notes"].append(str(exc))
-                        # 记录被拦的网址：前端可一键跳到「浏览商品」页人工过验证，
-                        # 过完再回来继续采集（浏览商品与后台采集共用同一浏览器会话）
+                        # 记录被拦的网址：前端可一键跳到「浏览商品」页人工过验证。
+                        # 🔴 浏览商品与后台采集是两个独立浏览器实例（不共享 cookie），
+                        #    人工过完验证后要点「同步登录态」把 cookie 同步给采集实例，
+                        #    否则采集会反复撞同一个墙。
                         stats["challenge_url"] = cat.get("url", "")
                         stats["challenge_category"] = cat.get("name", "")
                         message = str(exc)

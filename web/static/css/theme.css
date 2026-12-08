@@ -1,0 +1,495 @@
+/* ==========================================================================
+   AmzPilot 主题层 —— 移植自 MoviePilot 的排版主题与设计令牌
+   ==========================================================================
+
+   🔴 为什么搬 MP 的主题（2026-12-09 用户指示）：
+      原来自写的前端「很混乱，功能点都没反应」，根本原因是缺少统一的设计系统：
+      - 没有语义化的颜色令牌（到处硬编码色值）
+      - 没有统一的几何尺度（圆角/间距/阴影各写各的）
+      - 没有清晰的层级关系（页面/卡片/控件/浮层分不清）
+
+   MP（MoviePilot）的前端主题是一套成熟的设计系统：
+      语义令牌（--mp-*）+ 五档几何尺度 + 统一动效曲线 + 明暗双主题。
+   这里把它移植成【原生 CSS 变量】，供我们的原生 JS 前端使用 ——
+   不引入 Vue/Vuetify，只搬视觉语言与排版规范。
+
+   令牌命名与 MP 保持一致（--mp-*），方便日后对照上游更新。
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   一、基础令牌（对应 MP 的 tokens.scss）
+   -------------------------------------------------------------------------- */
+html {
+  /* 颜色原色（明暗两套） */
+  --mp-bg-rgb: 242, 242, 247;
+  --mp-surface-rgb: 255, 255, 255;
+  --mp-popover-rgb: 255, 255, 255;
+  --mp-fg-rgb: 24, 24, 27;
+  --mp-primary-rgb: 141, 81, 249;
+  --mp-success-rgb: 36, 138, 61;
+  --mp-warning-rgb: 217, 119, 6;
+  --mp-info-rgb: 0, 122, 255;
+  --mp-destructive-rgb: 220, 38, 38;
+
+  --mp-badge-soft-alpha: 0.13;
+  --mp-badge-border-alpha: 0.26;
+  --mp-warning-border-alpha: 0.28;
+  --mp-semantic-fg-mix: 54%;
+  --mp-semantic-fg-anchor: #111827;
+
+  /* 表面 */
+  --mp-bg: rgb(var(--mp-bg-rgb));
+  --mp-surface: rgb(var(--mp-surface-rgb));
+  --mp-card: var(--mp-surface);
+  --mp-muted: #f4f5f8;
+  --mp-reading-surface: var(--mp-muted);
+  --mp-reading-border: var(--mp-border);
+  --mp-popover: rgb(var(--mp-popover-rgb));
+
+  /* 前景 */
+  --mp-fg: rgb(var(--mp-fg-rgb));
+  --mp-muted-fg: rgba(var(--mp-fg-rgb), 0.72);
+  --mp-faint-alpha: 0.46;
+  --mp-faint: rgba(var(--mp-fg-rgb), var(--mp-faint-alpha));
+
+  /* 描边与焦点环 */
+  --mp-border: rgba(24, 24, 27, 0.08);
+  --mp-border-subtle: rgba(24, 24, 27, 0.05);
+  --mp-input: rgba(24, 24, 27, 0.14);
+  --mp-ring: color-mix(in oklab, rgb(var(--mp-primary-rgb)) 68%, transparent);
+
+  /* 语义胶囊 */
+  --mp-success-soft: rgba(var(--mp-success-rgb), var(--mp-badge-soft-alpha));
+  --mp-success-border: rgba(var(--mp-success-rgb), var(--mp-badge-border-alpha));
+  --mp-warning-soft: rgba(var(--mp-warning-rgb), var(--mp-badge-soft-alpha));
+  --mp-warning-border: rgba(var(--mp-warning-rgb), var(--mp-warning-border-alpha));
+  --mp-info-soft: rgba(var(--mp-info-rgb), var(--mp-badge-soft-alpha));
+  --mp-info-border: rgba(var(--mp-info-rgb), var(--mp-badge-border-alpha));
+  --mp-destructive-soft: rgba(var(--mp-destructive-rgb), var(--mp-badge-soft-alpha));
+  --mp-destructive-border: rgba(var(--mp-destructive-rgb), var(--mp-badge-border-alpha));
+  --mp-primary-soft: rgba(var(--mp-primary-rgb), var(--mp-badge-soft-alpha));
+  --mp-primary-border: rgba(var(--mp-primary-rgb), var(--mp-badge-border-alpha));
+
+  /* 明度自适应语义前景 */
+  --mp-primary-fg: color-mix(in oklab, rgb(var(--mp-primary-rgb)) var(--mp-semantic-fg-mix), var(--mp-semantic-fg-anchor));
+  --mp-success-fg: color-mix(in oklab, rgb(var(--mp-success-rgb)) var(--mp-semantic-fg-mix), var(--mp-semantic-fg-anchor));
+  --mp-warning-fg: color-mix(in oklab, rgb(var(--mp-warning-rgb)) var(--mp-semantic-fg-mix), var(--mp-semantic-fg-anchor));
+  --mp-info-fg: color-mix(in oklab, rgb(var(--mp-info-rgb)) var(--mp-semantic-fg-mix), var(--mp-semantic-fg-anchor));
+  --mp-destructive-fg: color-mix(in oklab, rgb(var(--mp-destructive-rgb)) var(--mp-semantic-fg-mix), var(--mp-semantic-fg-anchor));
+
+  /* ------------------------------------------------------------------------
+     二、几何尺度（对应 MP 的 common.scss）
+     五档圆角 + 统一阴影 + 动效曲线
+     ---------------------------------------------------------------------- */
+  --app-theme-surface-radius: 20px;
+  --app-surface-radius: var(--app-theme-surface-radius);
+  --app-field-radius: 16px;
+  --app-control-radius: 14px;
+  --app-overlay-radius: 22px;
+  --app-surface-border-width: 0;
+  --app-surface-border-opacity: 0.06;
+  --app-surface-border: var(--app-surface-border-width) solid rgba(var(--mp-fg-rgb), var(--app-surface-border-opacity));
+  --app-card-light-border-width: var(--app-surface-border-width);
+  --app-card-light-border-opacity: 0.12;
+  --app-card-light-border: var(--app-card-light-border-width) solid rgba(var(--mp-fg-rgb), var(--app-card-light-border-opacity));
+
+  --app-elevation-0: none;
+  --app-elevation-1: 0 1px 2px rgba(15, 23, 42, 0.04), 0 1px 3px rgba(15, 23, 42, 0.03);
+  --app-elevation-2: 0 2px 4px rgba(15, 23, 42, 0.05), 0 4px 8px rgba(15, 23, 42, 0.04);
+  --app-elevation-3: 0 4px 8px rgba(15, 23, 42, 0.06), 0 8px 16px rgba(15, 23, 42, 0.05);
+  --app-elevation-4: 0 8px 16px rgba(15, 23, 42, 0.08), 0 16px 32px rgba(15, 23, 42, 0.06);
+  --app-card-shadow: var(--app-elevation-1);
+  --app-card-hover-shadow: var(--app-elevation-2);
+  --app-overlay-shadow: var(--app-elevation-4);
+  --app-fab-shadow: var(--app-elevation-3);
+
+  --mp-motion-duration-page: 180ms;
+  --mp-motion-duration-overlay: 160ms;
+  --mp-motion-ease-standard: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --mp-motion-ease-exit: cubic-bezier(0.4, 0, 1, 1);
+
+  /* ------------------------------------------------------------------------
+     三、布局尺度（对应 MP 的 _variables.scss）
+     ---------------------------------------------------------------------- */
+  --layout-vertical-nav-width: 16.25rem;
+  --layout-vertical-nav-collapsed-width: 5rem;
+  --layout-vertical-nav-navbar-height: 4rem;
+  --layout-vertical-nav-z-index: 12;
+  --layout-vertical-nav-layout-navbar-z-index: 11;
+  --layout-footer-dock-height: 0px;
+
+  /* 间距节奏（4px 基准） */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --space-7: 3rem;
+
+  /* 字体 */
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
+    'Hiragino Sans GB', 'Microsoft YaHei', 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: 'SF Mono', 'Cascadia Code', Consolas, 'Liberation Mono', monospace;
+}
+
+/* --------------------------------------------------------------------------
+   四、深色主题（对应 MP 的深色令牌组）
+   -------------------------------------------------------------------------- */
+html[data-theme='dark'] {
+  --mp-bg-rgb: 13, 14, 17;
+  --mp-surface-rgb: 23, 24, 28;
+  --mp-popover-rgb: 33, 35, 41;
+  --mp-fg-rgb: 244, 244, 246;
+  --mp-success-rgb: 52, 211, 153;
+  --mp-warning-rgb: 245, 183, 79;
+  --mp-info-rgb: 77, 163, 255;
+  --mp-destructive-rgb: 248, 113, 113;
+  --mp-badge-soft-alpha: 0.16;
+  --mp-badge-border-alpha: 0.3;
+  --mp-warning-border-alpha: 0.3;
+  --mp-semantic-fg-mix: 74%;
+  --mp-semantic-fg-anchor: #fff;
+  --mp-muted: #131418;
+  --mp-border: rgba(255, 255, 255, 0.08);
+  --mp-border-subtle: rgba(255, 255, 255, 0.055);
+  --mp-input: rgba(255, 255, 255, 0.14);
+  --app-elevation-1: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --app-elevation-2: 0 2px 6px rgba(0, 0, 0, 0.35);
+  --app-elevation-3: 0 4px 12px rgba(0, 0, 0, 0.4);
+  --app-elevation-4: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+/* 圆角档位切换（对应 MP 的 data-theme-radius） */
+html[data-theme-radius='none'] {
+  --app-theme-surface-radius: 8px;
+  --app-field-radius: 8px;
+  --app-control-radius: 8px;
+  --app-overlay-radius: 10px;
+}
+html[data-theme-radius='small'] {
+  --app-theme-surface-radius: 12px;
+  --app-field-radius: 12px;
+  --app-control-radius: 10px;
+  --app-overlay-radius: 14px;
+}
+html[data-theme-radius='large'] {
+  --app-theme-surface-radius: 26px;
+  --app-field-radius: 20px;
+  --app-control-radius: 16px;
+  --app-overlay-radius: 28px;
+}
+
+/* --------------------------------------------------------------------------
+   五、基础排版
+   -------------------------------------------------------------------------- */
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--mp-bg);
+  color: var(--mp-fg);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.5;
+  overscroll-behavior-y: contain;
+  -webkit-font-smoothing: antialiased;
+  transition: background-color var(--mp-motion-duration-page) var(--mp-motion-ease-standard),
+    color var(--mp-motion-duration-page) var(--mp-motion-ease-standard);
+}
+
+body {
+  text-wrap: pretty;
+}
+
+h1, h2, h3, h4, h5, h6 {
+  text-wrap: balance;
+  margin: 0;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+/* 统计读数用等宽数字，刷新时不横向跳动 */
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+a {
+  color: var(--mp-primary-fg);
+  text-decoration: none;
+}
+a:hover {
+  text-decoration: underline;
+}
+
+/* 滚动条（MP 风格：细、低对比） */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(var(--mp-fg-rgb), 0.18);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(var(--mp-fg-rgb), 0.3);
+  background-clip: content-box;
+}
+
+/* 焦点可见环 —— 键盘可达性的关键 */
+:focus-visible {
+  outline: 2px solid var(--mp-ring);
+  outline-offset: 2px;
+}
+
+/* 选中文本 */
+::selection {
+  background: var(--mp-primary-soft);
+}
+
+/* --------------------------------------------------------------------------
+   六、通用组件类（对应 MP 的排版语言）
+   -------------------------------------------------------------------------- */
+
+/* 卡片 */
+.mp-card {
+  background: var(--mp-card);
+  border-radius: var(--app-surface-radius);
+  border: var(--app-card-light-border);
+  box-shadow: var(--app-card-shadow);
+  transition: box-shadow var(--mp-motion-duration-page) var(--mp-motion-ease-standard),
+    transform var(--mp-motion-duration-page) var(--mp-motion-ease-standard);
+}
+.mp-card--hover:hover {
+  box-shadow: var(--app-card-hover-shadow);
+}
+
+/* 语义胶囊 */
+.mp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.125rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.5;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+.mp-chip--primary {
+  background: var(--mp-primary-soft);
+  border-color: var(--mp-primary-border);
+  color: var(--mp-primary-fg);
+}
+.mp-chip--success {
+  background: var(--mp-success-soft);
+  border-color: var(--mp-success-border);
+  color: var(--mp-success-fg);
+}
+.mp-chip--warning {
+  background: var(--mp-warning-soft);
+  border-color: var(--mp-warning-border);
+  color: var(--mp-warning-fg);
+}
+.mp-chip--info {
+  background: var(--mp-info-soft);
+  border-color: var(--mp-info-border);
+  color: var(--mp-info-fg);
+}
+.mp-chip--destructive {
+  background: var(--mp-destructive-soft);
+  border-color: var(--mp-destructive-border);
+  color: var(--mp-destructive-fg);
+}
+.mp-chip--muted {
+  background: rgba(var(--mp-fg-rgb), 0.06);
+  border-color: var(--mp-border);
+  color: var(--mp-muted-fg);
+}
+
+/* 按钮 */
+.mp-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  height: 2.25rem;
+  padding: 0 1rem;
+  border-radius: var(--app-control-radius);
+  border: 1px solid var(--mp-input);
+  background: var(--mp-surface);
+  color: var(--mp-fg);
+  font-family: inherit;
+  font-size: 0.875rem;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms var(--mp-motion-ease-standard),
+    border-color 120ms var(--mp-motion-ease-standard),
+    box-shadow 120ms var(--mp-motion-ease-standard),
+    transform 120ms var(--mp-motion-ease-standard);
+}
+.mp-btn:hover:not(:disabled) {
+  background: var(--mp-muted);
+  box-shadow: var(--app-elevation-1);
+}
+.mp-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+.mp-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.mp-btn--primary {
+  background: rgb(var(--mp-primary-rgb));
+  border-color: transparent;
+  color: #fff;
+}
+.mp-btn--primary:hover:not(:disabled) {
+  background: color-mix(in oklab, rgb(var(--mp-primary-rgb)) 88%, #000);
+}
+.mp-btn--ghost {
+  background: transparent;
+  border-color: transparent;
+}
+.mp-btn--ghost:hover:not(:disabled) {
+  background: rgba(var(--mp-fg-rgb), 0.06);
+  box-shadow: none;
+}
+.mp-btn--sm {
+  height: 1.875rem;
+  padding: 0 0.625rem;
+  font-size: 0.8125rem;
+}
+
+/* 输入 */
+.mp-field {
+  width: 100%;
+  height: 2.5rem;
+  padding: 0 0.875rem;
+  border-radius: var(--app-field-radius);
+  border: 1px solid var(--mp-input);
+  background: var(--mp-surface);
+  color: var(--mp-fg);
+  font-family: inherit;
+  font-size: 0.9375rem;
+  transition: border-color 120ms var(--mp-motion-ease-standard),
+    box-shadow 120ms var(--mp-motion-ease-standard);
+}
+.mp-field:hover {
+  border-color: rgba(var(--mp-fg-rgb), 0.24);
+}
+.mp-field:focus {
+  outline: none;
+  border-color: var(--mp-ring);
+  box-shadow: 0 0 0 3px var(--mp-primary-soft);
+}
+.mp-field::placeholder {
+  color: var(--mp-faint);
+}
+
+/* 分区标题 */
+.mp-section-title {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--mp-muted-fg);
+  margin-bottom: var(--space-3);
+}
+
+/* 键值对 */
+.mp-kv {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 0.4375rem 0;
+  border-bottom: 1px solid var(--mp-border-subtle);
+}
+.mp-kv:last-child {
+  border-bottom: none;
+}
+.mp-kv-label {
+  color: var(--mp-muted-fg);
+  font-size: 0.8125rem;
+  flex-shrink: 0;
+}
+.mp-kv-value {
+  font-weight: 500;
+  text-align: right;
+  word-break: break-word;
+}
+
+/* 空状态 */
+.mp-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  padding: var(--space-7) var(--space-4);
+  color: var(--mp-muted-fg);
+  text-align: center;
+}
+.mp-empty-icon {
+  font-size: 2.5rem;
+  opacity: 0.4;
+}
+
+/* 加载骨架 */
+.mp-skeleton {
+  background: linear-gradient(
+    90deg,
+    rgba(var(--mp-fg-rgb), 0.06) 25%,
+    rgba(var(--mp-fg-rgb), 0.1) 37%,
+    rgba(var(--mp-fg-rgb), 0.06) 63%
+  );
+  background-size: 400% 100%;
+  animation: mp-skeleton 1.4s ease infinite;
+  border-radius: var(--app-control-radius);
+}
+@keyframes mp-skeleton {
+  0% { background-position: 100% 50%; }
+  100% { background-position: 0 50%; }
+}
+
+/* 工具提示 */
+.mp-tooltip {
+  position: relative;
+}
+.mp-tooltip::after {
+  content: attr(data-tip);
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%) translateY(4px);
+  padding: 0.25rem 0.5rem;
+  border-radius: 8px;
+  background: rgba(var(--mp-fg-rgb), 0.92);
+  color: var(--mp-surface);
+  font-size: 0.75rem;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms var(--mp-motion-ease-standard),
+    transform 120ms var(--mp-motion-ease-standard);
+  z-index: 100;
+}
+.mp-tooltip:hover::after {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}

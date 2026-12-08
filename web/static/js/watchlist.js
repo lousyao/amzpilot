@@ -124,6 +124,11 @@ async function browserGo() {
     const d = res.data || {};
     if (d.final_url) $('#browser-url').value = d.final_url;
     updateBrowserHint(d);
+    // 🔴 人机验证提示：亚马逊把风控挑战页重定向到 /checkpoint/continue。
+    //    浏览商品用的是独立浏览器，在这里人工过完验证即可（登录态落盘）。
+    if (d.captcha) {
+      toast('亚马逊要求人机验证，请在本页完成验证；过后可点「同步登录态」让后台采集也用上', 'warn');
+    }
     // 重新加载 iframe 以显示新页面
     const frame = document.getElementById('browser-frame');
     if (frame) frame.src = '/api/v1/browser/view?t=' + Date.now();
@@ -146,6 +151,60 @@ async function browserAddCategory() {
     await loadCategoryOptions();
   } catch (e) {
     toast(e.message || '添加失败', 'error');
+  }
+}
+
+/** 把当前浏览页面的商品数据采集入库。
+ *
+ *  🔴 2026-12-08 新架构：浏览商品与后台采集是两个独立浏览器实例（不共享 cookie），
+ *     通过【数据库】互通 —— 浏览时把实时数据（价格/库存/评分）收进库，
+ *     榜单页展示的销量等历史指标再从库里算出来。
+ */
+async function browserCollect() {
+  const btn = $('#browser-collect');
+  const url = $('#browser-url').value.trim();
+  if (!url) { toast('请先打开要采集的页面', 'warn'); return; }
+  btn.disabled = true;
+  btn.textContent = '采集中…';
+  try {
+    const res = await api('/browser/collect', {
+      method: 'POST',
+      body: JSON.stringify({ url, wait: 0 }),
+    });
+    const d = res.data || {};
+    if (!res.success) {
+      toast(res.message || '采集失败', d.kind === 'captcha' ? 'warn' : 'error');
+      return;
+    }
+    const kindText = d.kind === 'product' ? '商品详情' : '榜单条目';
+    toast(`已采集${kindText} ${d.saved} 条入库`, 'success');
+    // 刷新榜单，让新的历史指标生效
+    if (state.view === 'ranking') await loadRankings?.();
+  } catch (e) {
+    toast(e.message || '采集失败', 'error');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '采集入库';
+  }
+}
+
+/** 把本浏览器的登录态同步给后台采集实例。
+ *
+ *  🔴 两个浏览器实例刻意不共享 cookie（人工浏览不干扰无人值守采集），
+ *     但亚马逊的人机验证是账号/IP 级的 —— 人工过完验证后可以显式同步。
+ */
+async function browserSyncLogin() {
+  const btn = $('#browser-sync');
+  btn.disabled = true;
+  btn.textContent = '同步中…';
+  try {
+    const res = await api('/browser/sync-login', { method: 'POST' });
+    toast(res.message || '同步完成', res.success ? 'success' : 'error');
+  } catch (e) {
+    toast(e.message || '同步失败', 'error');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '同步登录态';
   }
 }
 

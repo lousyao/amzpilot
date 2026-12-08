@@ -45,6 +45,12 @@ class AuthGateMiddleware(BaseHTTPMiddleware):
             auth = request.headers.get("authorization", "")
             if auth.lower().startswith("bearer "):
                 token = auth[7:].strip()
+        if not token:
+            # 🔴 EventSource（浏览器原生 SSE 客户端）不能自定义请求头，
+            #    只能把令牌放在 URL 查询参数上。
+            token = request.query_params.get("token")
+        if isinstance(token, str):
+            token = token.strip() or None
 
         # 静态资源始终放行（登录页也要用到 CSS/JS）
         if path.startswith("/static") or path == "/favicon.ico":

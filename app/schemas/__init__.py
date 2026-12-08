@@ -56,6 +56,23 @@ class ProductOut(BaseModel):
     status: str = "new"
     first_seen: Optional[datetime] = None
     last_seen: Optional[datetime] = None
+    # ---- 浏览商品采集的实时字段（2026-12-08 新增）----
+    list_price: Optional[float] = None
+    availability: str = ""
+    stock: Optional[int] = None
+    merchant: str = ""
+    date_first_available: str = ""
+    browsed_at: Optional[datetime] = None
+    # ---- 数据库历史派生的指标（2026-12-08 新增）----
+    # 🔴 销量展示来自数据库历史序列，不是单次抓取值：
+    #    est_sales_30d 为估算值（插件缺失时按评论增速反推），
+    #    sales_source 标明来源（plugin / estimated / none）。
+    est_sales_30d: Optional[int] = None
+    sales_source: str = "none"
+    daily_growth: Optional[float] = None
+    review_delta: int = 0
+    appearances: int = 0
+    stock_delta: int = 0
     # 优选结果字段
     score: Optional[float] = None
     score_detail: Optional[Dict[str, Any]] = None

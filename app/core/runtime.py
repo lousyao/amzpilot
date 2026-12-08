@@ -87,19 +87,26 @@ def setup_playwright_path() -> Optional[Path]:
     Playwright 通过 ``PLAYWRIGHT_BROWSERS_PATH`` 定位内核，
     该变量要指向「包含版本目录的父目录」。
 
-    我们的目录结构：``runtime/browsers/<版本>/chrome-win64/chrome.exe``
-    → 搜索根应为 ``runtime/browsers/<版本>`` 的上一级，即 ``runtime/browsers``。
+    我们的目录结构：``runtime/browsers/<版本目录>/chrome-win64/chrome.exe``
+    → 搜索根必须是 ``runtime/browsers``（版本目录的上一级）。
+
+    🔴 层级必须数准：exe → chrome-win64 → <版本目录> → browsers
+       少上溯一级就会指向版本目录本身，Playwright 找不到内核而回退到
+       自带缓存，表现为「驱动连接被关闭」。
     """
     exe = browser_executable()
     if exe is None:
         return None
 
-    # chrome-win64/chrome.exe → 上溯到版本目录 → 再上溯到搜索根
+    # chrome-win64/chrome.exe → chrome-win64 → <版本目录> → <搜索根>
+    # 特征判断：版本目录里必然有 chrome-win64 子目录。
     root = exe.parent
     if root.name == "chrome-win64":
-        root = root.parent
+        root = root.parent            # 现在是版本目录
+        if (root / "chrome-win64").is_dir():
+            root = root.parent        # 再上一级才是搜索根（含版本目录的那个）
     os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(root)
-    logger.info("[runtime] 浏览器内核就绪：%s", exe)
+    logger.info("[runtime] 浏览器内核就绪：%s（搜索根 %s）", exe, root)
     return exe
 
 

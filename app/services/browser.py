@@ -18,14 +18,19 @@
 from __future__ import annotations
 
 import base64
+import logging
 import re
 import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
+import asyncio
+
 from app.core.antiban import guard
 from app.core.config import config
+
+logger = logging.getLogger("amzpilot")
 
 # 代理前缀：必须与 API 路由前缀一致（前端 iframe 加载 /api/v1/browser/view，
 # 页面里的相对资源要落到 /api/v1/browser/proxy）
@@ -76,6 +81,8 @@ class BrowserService:
         self._browser = None
         self._context = None
         self._state = BrowserPage()
+        # 🔴 是否已锁定美国站（只需做一次，之后 cookie 持久化）
+        self._region_locked = False
 
     # ---------------- 浏览器实例 ----------------
 
@@ -95,14 +102,26 @@ class BrowserService:
                 if tab is not None:
                     return tab
 
-            from app.core.browser_runtime import browser_runtime
+            # 🔴 浏览商品用【独立实例】（browse profile），与后台采集（collect profile）
+            #    完全隔离：不共享 cookie、不共享进程、互不干扰。
+            #    两者的联系通过数据库建立 —— 见 app/services/browser_collect.py。
+            #
+            #    🔴 绝对不能自己再 launch 一个浏览器：
+            #       ① Chromium 的 user-data-dir 有【进程锁】，
+            #          同目录第二个进程直接启动失败；
+            #       ② Playwright 的页面对象绑定创建它的 loop，
+            #          跨 loop 使用会报 "Connection closed while reading from the driver"。
+            #    所以这里只是向 browse 实例的常驻 loop 借一个新页面。
+            from app.core.browser_runtime import browse_runtime
 
-            if not browser_runtime.ensure():
+            if not browse_runtime.ensure_browser():
                 raise RuntimeError(
-                    browser_runtime.status().get("error") or "浏览器不可用"
+                    browse_runtime.status().get("error") or "浏览器不可用"
                 )
             if self._page is None:
-                self._page = browser_runtime.new_page()
+                self._page = browse_runtime.submit(
+                    browse_runtime._new_page, timeout=120
+                )
             return self._page
 
     def _ensure_cdp_tab(self):
@@ -122,46 +141,8 @@ class BrowserService:
         return None
 
     def _ensure_headless(self):
-        """无头模式页面。"""
-        with self._lock:
-            if self._page is not None:
-                return self._page
-            try:
-                from playwright.sync_api import sync_playwright
-
-                from app.core.runtime import browser_executable, setup_playwright_path
-
-                setup_playwright_path()
-                exe = browser_executable()
-                if exe and exe.exists():
-                    self._pw = sync_playwright().start()
-                    self._browser = self._pw.chromium.launch(
-                        headless=True,
-                        executable_path=str(exe),
-                        args=[
-                            "--disable-blink-features=AutomationControlled",
-                            "--no-sandbox",
-                            "--disable-dev-shm-usage",
-                        ],
-                    )
-                    self._context = self._browser.new_context(
-                        user_agent=(
-                            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                            "AppleWebKit/537.36 (KHTML, like Gecko) "
-                            "Chrome/141.0.0.0 Safari/537.36"
-                        ),
-                        locale="en-US",
-                        timezone_id="America/Los_Angeles",
-                        viewport={"width": 1440, "height": 900},
-                    )
-                    self._context.add_init_script(
-                        "Object.defineProperty(navigator,'webdriver',{get:()=>undefined});"
-                    )
-                    self._page = self._context.new_page()
-                    return self._page
-            except Exception as exc:
-                raise RuntimeError(f"浏览器不可用：{exc}") from exc
-        raise RuntimeError("浏览器不可用")
+        """无头模式页面（已并入全局浏览器运行时，此处仅保留兼容入口）。"""
+        return self._ensure_page()
 
     # ---------------- 导航 ----------------
 
@@ -209,13 +190,40 @@ class BrowserService:
         return "", "", url
 
     def _navigate_playwright(self, page, url: str, wait: int) -> tuple:
-        """Playwright 模式导航。"""
-        page.goto(url, wait_until="domcontentloaded", timeout=60000)
-        time.sleep(wait or int(config.get("system", "nav_hard_wait", default=22)))
-        html = page.content()
-        title = page.title()
-        final_url = page.url
-        return html, title, final_url
+        """Playwright 模式导航。
+
+        🔴 页面对象来自浏览实例的【异步】Playwright（常驻 loop），
+           所以这里把导航动作投递回那个 loop 执行 —— 不能就地调用 await。
+
+        🔴 首次导航要先锁定美国站：亚马逊按配送邮编决定站点与币种，
+           没有美国邮编时会落到中国站，价格显示成 CNY ——
+           采集入库后就是错数据（实测抓到 CNY 533.40 而非 USD 79.99）。
+        """
+        from app.core.browser_runtime import browse_runtime
+
+        wait_secs = wait or int(config.get("system", "nav_hard_wait", default=22))
+        system = config.get("system", default={}) or {}
+        zipcode = str(system.get("us_zipcode") or "10001")
+
+        async def _do() -> tuple:
+            # 首次导航：先访问首页并设置美国配送邮编
+            if not self._region_locked:
+                try:
+                    from app.core.region import ensure_us_region
+
+                    await ensure_us_region(page, zipcode)
+                    self._region_locked = True
+                except Exception as exc:
+                    logger.debug("[browser] 锁定美国站失败：%s", exc)
+
+            await page.goto(url, wait_until="domcontentloaded", timeout=60000)
+            await asyncio.sleep(wait_secs)
+            html = await page.content()
+            title = await page.title()
+            final_url = page.url
+            return html, title, final_url
+
+        return browse_runtime.submit(_do, timeout=180)
 
     @staticmethod
     def _normalize_url(url: str) -> str:
@@ -363,27 +371,39 @@ class BrowserService:
         return self._state
 
     def close(self) -> None:
-        """关闭浏览器资源。"""
+        """释放本服务持有的资源。
+
+        🔴 不能关闭浏览器进程 —— 它是与后台采集共享的，
+           关掉会导致正在跑的采集报 "Target page closed"。
+           这里只关自己的 Playwright 驱动（CDP 断开不影响浏览器进程）。
+        """
         with self._lock:
             try:
                 if self._tab is not None:
                     self._tab.close()
             except Exception:
                 pass
-            try:
-                if self._context is not None:
-                    self._context.close()
-                if self._browser is not None:
-                    self._browser.close()
-                if self._pw is not None:
-                    self._pw.stop()
-            except Exception:
-                pass
-            self._tab = None
+            # 🔴 只关自己的页面，绝不停 Playwright 驱动 / 浏览器进程 ——
+            #    那是全局共享的，后台采集还在用它。
+            page = self._page
             self._page = None
             self._context = None
             self._browser = None
             self._pw = None
+
+        if page is not None:
+            try:
+                from app.core.browser_runtime import browse_runtime
+
+                async def _close_page() -> None:
+                    try:
+                        await page.close()
+                    except Exception:
+                        pass
+
+                browse_runtime.submit(_close_page, timeout=20)
+            except Exception:
+                pass
 
 
 def _quote(text: str) -> str:

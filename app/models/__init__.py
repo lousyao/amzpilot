@@ -84,6 +84,21 @@ class Product(Base):
     variants: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     organic_terms: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
 
+    # ---- 浏览商品时采集的实时字段（2026-12-08 新增）----
+    # 🔴 这些字段来自「浏览商品」页的详情页抽取，是入库供后期统计用的原始数据。
+    #    销量等历史指标不存这里，而是从 snapshots 序列算出来。
+    list_price: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    availability: Mapped[str] = mapped_column(String(255), default="")
+    stock: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)  # -1=有货未知数量 0=无货
+    merchant: Mapped[str] = mapped_column(String(255), default="")
+    date_first_available: Mapped[str] = mapped_column(String(64), default="")
+    features_json: Mapped[str] = mapped_column(Text, default="")   # JSON：卖点
+    detail_json: Mapped[str] = mapped_column(Text, default="")      # JSON：详情表
+    # 最近一次「浏览商品」采集到该商品的时间（与榜单采集区分）
+    browsed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime, nullable=True, index=True
+    )
+
     # 运营状态：new=首次发现 shortlisted=已优选 rejected=已排除
     status: Mapped[str] = mapped_column(String(32), default="new", index=True)
     decision_note: Mapped[str] = mapped_column(Text, default="")
@@ -98,7 +113,16 @@ class Product(Base):
 
 
 class Snapshot(Base):
-    """抓取快照：某 ASIN 在某次抓取时的榜单状态。"""
+    """抓取快照：某 ASIN 在某次抓取时的状态。
+
+    🔴 ``source`` 区分数据来源（2026-12-08）：
+       - ``ranking``：后台榜单采集（New Releases 定时抓取）
+       - ``browser``：用户在「浏览商品」页浏览时顺手采集
+       - ``manual`` ：手工添加
+
+       两类快照合成同一条单品历史序列 —— 销量趋势、价格走势、
+       上榜频次都基于它计算（类似卖家精灵的日 K 线思路）。
+    """
 
     __tablename__ = "snapshots"
 
@@ -111,11 +135,15 @@ class Snapshot(Base):
         Integer, ForeignKey("products.id", ondelete="CASCADE"), nullable=True, index=True
     )
     run_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)
+    # 数据来源：ranking / browser / manual
+    source: Mapped[str] = mapped_column(String(32), default="ranking", index=True)
     rank: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     price: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     rating: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     reviews: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     sales_30d: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # 库存（-1=有货未知数量 / 0=无货），浏览采集才有
+    stock: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     captured_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, index=True)
 
     product: Mapped[Optional[Product]] = relationship(back_populates="snapshots")

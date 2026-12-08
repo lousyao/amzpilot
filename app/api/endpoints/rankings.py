@@ -8,6 +8,8 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+
+from app.api.response import ResponseAPIRouter
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -15,7 +17,7 @@ from app.models import Product
 from app.schemas import ProductOut
 from app.services import scout
 
-router = APIRouter()
+router = ResponseAPIRouter()
 
 
 @router.get("/rankings", response_model=List[ProductOut])
@@ -37,7 +39,8 @@ def list_rankings(
         .limit(limit)
     )
     rows = list(db.execute(stmt).scalars())
-    return [ProductOut(**scout.product_to_dict(p)) for p in rows]
+    items = scout.enrich_with_history(db, [scout.product_to_dict(p) for p in rows])
+    return [ProductOut(**i) for i in items]
 
 
 @router.get("/rankings/{asin}", response_model=ProductOut)
@@ -51,7 +54,8 @@ def get_ranking(asin: str, db: Session = Depends(get_db)) -> ProductOut:
     )
     if product is None:
         raise HTTPException(status_code=404, detail=f"未找到 ASIN {asin}")
-    return ProductOut(**scout.product_to_dict(product))
+    item = scout.enrich_with_history(db, [scout.product_to_dict(product)])[0]
+    return ProductOut(**item)
 
 
 @router.post("/select")
@@ -62,9 +66,7 @@ def run_selection(
 ) -> Dict[str, Any]:
     """按用户配置做规则优选，返回排序后的候选清单。"""
     result = scout.select_products(db, category_id=category_id, limit=limit)
-    return {"success": True, "data": result}
-
-
+    return result
 @router.get("/select")
 def run_selection_get(
     category_id: Optional[str] = Query(None, description="类目 ID，留空为全部"),
@@ -73,9 +75,7 @@ def run_selection_get(
 ) -> Dict[str, Any]:
     """规则优选（GET 便捷入口，供前端只读列表使用）。"""
     result = scout.select_products(db, category_id=category_id, limit=limit)
-    return {"success": True, "data": result}
-
-
+    return result
 @router.get("/trend/{asin}")
 def get_trend(
     asin: str,
@@ -89,9 +89,7 @@ def get_trend(
     threshold = int(config.get("rules", "rank_rise_threshold", default=3) or 3)
     history = trend_engine.load_history(db, [asin], limit_per_asin=limit)
     info = trend_engine.compute_trend(history.get(asin, []), threshold)
-    return {"success": True, "data": info}
-
-
+    return info
 @router.get("/stats")
 def get_stats(db: Session = Depends(get_db)) -> Dict[str, Any]:
     """库存统计。"""
@@ -102,11 +100,8 @@ def get_stats(db: Session = Depends(get_db)) -> Dict[str, Any]:
     total = list(db.execute(select(Product)).scalars())
     snapshot_count = db.execute(select(func.count(Snapshot.id))).scalar_one()
     return {
-        "success": True,
-        "data": {
             "products": len(total),
             "shortlisted": len([p for p in total if p.status == "shortlisted"]),
             "rejected": len([p for p in total if p.status == "rejected"]),
             "snapshots": snapshot_count,
-        },
-    }
+        }

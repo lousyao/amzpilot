@@ -29,13 +29,14 @@ def _extract_token(request: Request) -> Optional[str]:
     """
     token = request.cookies.get(TOKEN_COOKIE)
     if token:
-        return token
+        return token.strip() or None
     auth = request.headers.get(HEADER_NAME, "")
     if auth.lower().startswith("bearer "):
-        return auth[7:].strip()
+        return auth[7:].strip() or None
+    # EventSource 只能通过 URL 传令牌
     query_token = request.query_params.get("token")
     if query_token:
-        return query_token.strip()
+        return query_token.strip() or None
     return None
 
 

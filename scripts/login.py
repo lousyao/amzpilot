@@ -48,9 +48,17 @@ def main() -> int:
     collector = HeadlessCollector(headless=args.headless)
     try:
         collector._ensure_browser()
-        page = collector._context.new_page()
-        page.goto(args.url, wait_until="domcontentloaded", timeout=60000)
-        collector._set_us_delivery(page)
+        # 🔴 页面对象属于浏览器运行时的常驻 event loop，
+        #    必须在那个 loop 内操作（不能在这里用 sync API 直接调）。
+        from app.core.browser_runtime import browser_runtime
+
+        async def _open() -> None:
+            page = await browser_runtime._new_page()
+            await page.goto(
+                args.url, wait_until="domcontentloaded", timeout=60000
+            )
+
+        browser_runtime.submit(_open, timeout=120)
         time.sleep(2)
 
         try:

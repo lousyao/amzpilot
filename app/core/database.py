@@ -47,10 +47,111 @@ SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False
 
 
 def init_db() -> None:
-    """建表（幂等）。所有模型需先 import 才会注册到 metadata。"""
+    """建表（幂等）+ 轻量迁移（补齐新增列）。
+
+    🔴 为什么需要迁移：
+       ``create_all`` 只在表【不存在】时建表 —— 已存在的表不会因为
+       模型加了新列而自动改结构。给老用户升级时新列会直接缺失，
+       导致查询报 "no such column"。
+       所以这里比对模型定义与实际表结构，把缺的列补上（ALTER TABLE ADD COLUMN）。
+       只做「加列」，不改类型、不删列 —— 安全的向后兼容操作。
+    """
     from app import models  # noqa: F401  确保模型已注册
 
     Base.metadata.create_all(bind=engine)
+    _migrate_missing_columns()
+
+
+def _migrate_missing_columns() -> None:
+    """给已存在的表补齐模型里新增的列（ALTER TABLE ADD COLUMN）。"""
+    import logging
+
+    from sqlalchemy import inspect, text
+
+    logger = logging.getLogger("amzpilot")
+    inspector = inspect(engine)
+    existing_tables = set(inspector.get_table_names())
+
+    for table in Base.metadata.sorted_tables:
+        if table.name not in existing_tables:
+            continue
+        have = {c["name"] for c in inspector.get_columns(table.name)}
+        for col in table.columns:
+            if col.name in have:
+                continue
+            ddl = _column_ddl(col)
+            if not ddl:
+                continue
+            try:
+                with engine.begin() as conn:
+                    conn.execute(text(f"ALTER TABLE {table.name} ADD COLUMN {ddl}"))
+                logger.info(
+                    "[db] 迁移：表 %s 新增列 %s", table.name, col.name
+                )
+            except Exception as exc:
+                logger.warning(
+                    "[db] 迁移失败：表 %s 列 %s — %s", table.name, col.name, exc
+                )
+
+
+def _column_ddl(col) -> str:
+    """把列定义转成 ALTER TABLE 需要的 DDL 片段。
+
+    🔴 SQLite 不允许「ADD COLUMN ... NOT NULL」而没有默认值：
+       已有行拿不到值 → 直接报错 "Cannot add a NOT NULL column with
+       default value NULL"。所以这里对没有 server_default 的
+       NOT NULL 列补一个字面量默认值（空串 / 0）。
+    """
+    import sqlalchemy as sa
+
+    try:
+        type_text = col.type.compile(dialect=engine.dialect)
+    except Exception:
+        return ""
+
+    parts = [f'"{col.name}"', type_text]
+
+    default_sql = _server_default_sql(col)
+    if default_sql:
+        parts.append(f"DEFAULT {default_sql}")
+        if not col.nullable:
+            parts.append("NOT NULL")
+    elif not col.nullable:
+        # 🔴 SQLite 只允许加「有默认值的 NOT NULL 列」——
+        #    否则报 "Cannot add a NOT NULL column with default value NULL"。
+        parts.append("DEFAULT " + _empty_default(col))
+        parts.append("NOT NULL")
+    return " ".join(parts)
+
+
+def _server_default_sql(col) -> str:
+    """取列的服务端默认值 SQL（没有则空串）。"""
+    default = getattr(col, "server_default", None)
+    if default is None:
+        return ""
+    try:
+        return str(default.arg.text)
+    except Exception:
+        try:
+            return str(default.arg)
+        except Exception:
+            return ""
+
+
+def _empty_default(col) -> str:
+    """按列类型给出安全的空值字面量。"""
+    import sqlalchemy as sa
+
+    try:
+        if isinstance(col.type, (sa.Integer, sa.BigInteger, sa.SmallInteger)):
+            return "0"
+        if isinstance(col.type, (sa.Float, sa.Numeric)):
+            return "0"
+        if isinstance(col.type, sa.Boolean):
+            return "0"
+    except Exception:
+        pass
+    return "''"
 
 
 @contextmanager

@@ -49,6 +49,23 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
+      - name: 设置 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: 安装前端依赖
+        run: |
+          cd frontend
+          npm install --legacy-peer-deps --no-audit --no-fund
+
+      - name: 构建前端
+        # 🔴 前端是 Vue3 + Vuetify（移植自 MoviePilot），产物由后端 FastAPI 托管。
+        #    缺这一步，打包出来的后端没有界面。
+        run: |
+          cd frontend
+          npm run build
+
       - name: 编译 .NET 瘦壳
         # net48：.NET Framework 4.8 是 Windows 10/11 自带的，
         # 编译出的 exe 不含运行时（几十 KB），目标机零依赖。

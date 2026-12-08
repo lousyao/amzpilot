@@ -336,10 +336,19 @@ def build(args: argparse.Namespace) -> None:
         print("[警告] 未安装 PySide6，打包将不含图形控制面板（双击 exe 直接跑服务）")
 
     # 前端静态资源
-    cmd += [
-        "--add-data",
-        f"{BASE_DIR / 'web'}{os.pathsep}web",
-    ]
+    # 🔴 2026-12-09：前端是 Vue3 + Vuetify（移植自 MoviePilot），
+    #    构建产物在 frontend/dist/。旧版 web/ 作为回退一并带上。
+    frontend_dist = BASE_DIR / "frontend" / "dist"
+    if frontend_dist.exists():
+        cmd += [
+            "--add-data",
+            f"{frontend_dist}{os.pathsep}frontend/dist",
+        ]
+    if (BASE_DIR / "web").exists():
+        cmd += [
+            "--add-data",
+            f"{BASE_DIR / 'web'}{os.pathsep}web",
+        ]
 
     if ICON.exists():
         cmd += ["--icon", str(ICON)]
@@ -380,7 +389,8 @@ def make_backend_package() -> Optional[Path]:
     if out.exists():
         out.unlink(missing_ok=True)
 
-    include_dirs = ["app", "web"]
+    # 🔴 前端构建产物要一起打包 —— 后端 FastAPI 直接托管 frontend/dist。
+    include_dirs = ["app", "web", "frontend/dist"]
     include_files = [
         "run.py",
         "amzpilot_backend.py",

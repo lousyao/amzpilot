@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query, Response
+
+from app.api.response import Response as ApiResponse, ResponseAPIRouter
 
 from app.core.antiban import guard
 from app.schemas import GuardStatus, RunOut
 from app.services.scheduler import scheduler
 
-router = APIRouter()
+router = ResponseAPIRouter()
 
 
 # ---------------------------------------------------------------- 任务
@@ -20,12 +22,9 @@ def trigger_run(category_id: Optional[str] = Query(None)) -> Dict[str, Any]:
     """立即触发一次采集（后台执行，接口立即返回）。"""
     scheduler.run_in_background("manual")
     return {
-        "success": True,
         "message": "采集任务已启动，完成后可在运行记录中查看",
         "category_id": category_id,
     }
-
-
 @router.get("/runs", response_model=list)
 def list_runs(limit: int = Query(30, ge=1, le=200)) -> list:
     """采集运行记录。"""
@@ -57,7 +56,7 @@ def list_runs(limit: int = Query(30, ge=1, le=200)) -> list:
 
 
 @router.post("/shutdown")
-def shutdown_service() -> Dict[str, Any]:
+def shutdown_service() -> ApiResponse:
     """优雅关闭服务。
 
     比「外部强杀进程」可靠得多：服务自己走 uvicorn 的优雅退出流程，
@@ -88,9 +87,7 @@ def shutdown_service() -> Dict[str, Any]:
             pass
 
     threading.Thread(target=_stop, daemon=True).start()
-    return {"success": True, "message": "服务正在优雅关闭"}
-
-
+    return ApiResponse(success=True, message="服务正在优雅关闭")
 # ---------------------------------------------------------------- 状态
 
 @router.get("/status")
@@ -102,9 +99,7 @@ def get_status() -> Dict[str, Any]:
     """
     data = scheduler.status()
     data["challenge"] = scheduler.last_challenge()
-    return {"success": True, "data": data}
-
-
+    return data
 @router.get("/guard", response_model=GuardStatus)
 def get_guard() -> GuardStatus:
     """防风控状态。"""
@@ -118,9 +113,7 @@ def get_runtime_status() -> Dict[str, Any]:
     """运行环境状态（浏览器内核是否就绪）。"""
     from app.core.runtime import status
 
-    return {"success": True, "data": status()}
-
-
+    return status()
 @router.post("/runtime/browser/deploy")
 def deploy_browser_runtime(force: bool = Query(False)) -> Dict[str, Any]:
     """自动部署浏览器内核。
@@ -146,23 +139,17 @@ def check_update() -> Dict[str, Any]:
     from app.services import updater
 
     info = updater.check_update()
-    return {"success": True, "data": info.to_dict()}
-
-
+    return info.to_dict()
 @router.post("/update/apply")
-def apply_update() -> Dict[str, Any]:
+def apply_update() -> Any:
     """下载新版本并准备替换（下次启动生效）。"""
     from app.services import updater
 
     info = updater.check_update()
     if not info.has_update:
-        return {"success": True, "message": "已是最新版本", "data": info.to_dict()}
+        return ApiResponse(success=True, message="已是最新版本", data=info.to_dict())
     try:
         staged = updater.stage_update(info)
-        return {
-            "success": True,
-            "message": f"v{info.latest_version} 已下载完成，重启程序后生效",
-            "data": {**info.to_dict(), **staged},
-        }
+        return {**info.to_dict(), **staged}
     except Exception as exc:
-        return {"success": False, "message": f"更新失败：{exc}"}
+        raise HTTPException(status_code=500, detail=f"更新失败：{exc}")

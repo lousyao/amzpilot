@@ -1,0 +1,287 @@
+/**
+ * 选品库业务接口定义。
+ *
+ * 与后端 FastAPI 端点一一对应（app/api/endpoints/*.py）。
+ */
+import { apiDelete, apiGet, apiPost, apiPut } from './amzpilot'
+
+// ---------------------------------------------------------------- 商品 / 榜单
+
+export interface ProductItem {
+  asin: string
+  title: string
+  brand: string
+  image_url: string
+  product_url: string
+  category_id?: string | null
+  category_name: string
+  rank?: number | null
+  price?: number | null
+  rating?: number | null
+  reviews?: number | null
+  sales_30d?: number | null
+  sales_30d_child?: number | null
+  revenue_30d?: number | null
+  fba_fee?: number | null
+  bsr?: number | null
+  street_date: string
+  listed_days?: number | null
+  seller: string
+  variants?: number | null
+  organic_terms?: number | null
+  status: string
+  first_seen?: string | null
+  last_seen?: string | null
+  // 浏览采集的实时字段
+  list_price?: number | null
+  availability: string
+  stock?: number | null
+  merchant: string
+  date_first_available: string
+  browsed_at?: string | null
+  // 数据库历史派生指标
+  est_sales_30d?: number | null
+  sales_source: string
+  daily_growth?: number | null
+  review_delta: number
+  appearances: number
+  stock_delta: number
+  // 优选结果
+  score?: number | null
+  score_detail?: Record<string, any> | null
+  trend?: string | null
+  trend_points?: Array<Record<string, any>> | null
+  gross_margin?: number | null
+}
+
+/** 榜单列表。 */
+export function fetchRankings(params?: {
+  category_id?: string
+  limit?: number
+  offset?: number
+}): Promise<ProductItem[]> {
+  return apiGet<ProductItem[]>('/rankings', params)
+}
+
+/** 单品详情。 */
+export function fetchProduct(asin: string): Promise<ProductItem> {
+  return apiGet<ProductItem>(`/rankings/${asin}`)
+}
+
+/** 规则优选。 */
+export function fetchSelection(params?: {
+  category_id?: string
+  limit?: number
+}): Promise<{ items: ProductItem[]; rejected: any[]; stats: any }> {
+  return apiGet('/select', params)
+}
+
+/** 单品走势。 */
+export function fetchTrend(asin: string, limit = 30): Promise<Record<string, any>> {
+  return apiGet(`/trend/${asin}`, { limit })
+}
+
+/** 统计概览。 */
+export function fetchStats(): Promise<Record<string, any>> {
+  return apiGet('/stats')
+}
+
+// ---------------------------------------------------------------- 选品库
+
+export interface WatchItem {
+  id: number
+  asin?: string | null
+  title: string
+  source: string
+  source_url: string
+  category_name: string
+  category_id?: string | null
+  status: string
+  priority: number
+  price?: number | null
+  rating?: number | null
+  image_url: string
+  comment: string
+  reject_reason: string
+  created_at: string
+  updated_at: string
+}
+
+/** 选品库列表。 */
+export function fetchWatchlist(params?: {
+  status?: string
+  source?: string
+  keyword?: string
+}): Promise<{ items: WatchItem[]; stats: Record<string, number> }> {
+  return apiGet('/watchlist', params)
+}
+
+/** 加入选品库。 */
+export function addWatchItem(payload: {
+  asin?: string
+  title?: string
+  source?: string
+  source_url?: string
+  price?: number | null
+  rating?: number | null
+  image_url?: string
+  comment?: string
+}): Promise<any> {
+  return apiPost('/watchlist', payload)
+}
+
+/** 更新选品库条目。 */
+export function updateWatchItem(id: number, payload: Record<string, any>): Promise<any> {
+  return apiPut(`/watchlist/${id}`, payload)
+}
+
+/** 删除选品库条目。 */
+export function deleteWatchItem(id: number): Promise<any> {
+  return apiDelete(`/watchlist/${id}`)
+}
+
+/** 清空已排除。 */
+export function clearRejected(): Promise<any> {
+  return apiDelete('/watchlist/rejected')
+}
+
+// ---------------------------------------------------------------- 任务 / 运行
+
+export interface RunOut {
+  id: number
+  started_at: string
+  finished_at?: string | null
+  status: string
+  trigger: string
+  categories_total: number
+  categories_ok: number
+  items_total: number
+  message: string
+}
+
+/** 触发采集。 */
+export function triggerRun(categoryId?: string): Promise<any> {
+  return apiPost('/run', {}, { params: { category_id: categoryId } })
+}
+
+/** 运行记录。 */
+export function fetchRuns(limit = 30): Promise<RunOut[]> {
+  return apiGet('/runs', { limit })
+}
+
+/** 系统状态（含风控与挑战信息）。 */
+export function fetchStatus(): Promise<any> {
+  return apiGet('/status')
+}
+
+/** 风控状态。 */
+export function fetchGuard(): Promise<any> {
+  return apiGet('/guard')
+}
+
+// ---------------------------------------------------------------- 类目 / 规则 / 系统
+
+export interface CategoryItem {
+  id: string
+  name: string
+  path: string
+  url: string
+  enabled: boolean
+}
+
+/** 类目列表。 */
+export function fetchCategories(): Promise<CategoryItem[]> {
+  return apiGet('/categories')
+}
+
+/** 保存类目。 */
+export function saveCategories(categories: CategoryItem[]): Promise<any> {
+  return apiPut('/categories', categories)
+}
+
+/** 筛选规则。 */
+export function fetchRules(): Promise<any> {
+  return apiGet('/rules')
+}
+
+/** 保存筛选规则。 */
+export function saveRules(rules: any): Promise<any> {
+  return apiPut('/rules', rules)
+}
+
+/** 系统参数。 */
+export function fetchSystem(): Promise<any> {
+  return apiGet('/system')
+}
+
+/** 保存系统参数。 */
+export function saveSystem(params: any): Promise<any> {
+  return apiPut('/system', params)
+}
+
+// ---------------------------------------------------------------- 浏览商品
+
+/** 打开页面。 */
+export function navigateBrowser(url: string, wait = 0): Promise<any> {
+  return apiPost('/browser/navigate', { url, wait })
+}
+
+/** 采集当前页面入库。 */
+export function collectBrowser(url: string): Promise<any> {
+  return apiPost('/browser/collect', { url, wait: 0 })
+}
+
+/** 把浏览实例的登录态同步给采集实例。 */
+export function syncBrowserLogin(): Promise<any> {
+  return apiPost('/browser/sync-login')
+}
+
+/** 把当前浏览页的类目加入采集列表。 */
+export function addBrowserCategory(url: string): Promise<any> {
+  return apiPost('/browser/category', { url })
+}
+
+/** 浏览状态。 */
+export function fetchBrowserState(): Promise<any> {
+  return apiGet('/browser/state')
+}
+
+/** 站点列表。 */
+export function fetchSites(): Promise<any[]> {
+  return apiGet('/sites')
+}
+
+/** 站点榜单 URL。 */
+export function fetchSiteUrl(key: string, path = '/gp/new-releases'): Promise<any> {
+  return apiGet(`/sites/${key}/url`, { path })
+}
+
+// ---------------------------------------------------------------- 账户
+
+/** 当前用户。 */
+export function fetchCurrentUser(): Promise<any> {
+  return apiGet('/auth/me')
+}
+
+/** 用户列表。 */
+export function fetchUsers(): Promise<any[]> {
+  return apiGet('/users')
+}
+
+/** 修改密码。 */
+export function changePassword(oldPassword: string, newPassword: string): Promise<any> {
+  return apiPost('/auth/change-password', {
+    old_password: oldPassword,
+    new_password: newPassword,
+  })
+}
+
+/** 日志历史。 */
+export function fetchLogs(limit = 200): Promise<any[]> {
+  return apiGet('/logging/recent', { limit })
+}
+
+/** 清空日志。 */
+export function clearLogs(): Promise<any> {
+  return apiPost('/logging/clear')
+}

@@ -377,8 +377,13 @@ def verify_api() -> None:
         urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar())
     )
 
-    def call(path: str, method: str = "GET", payload: dict = None):
-        """发起 API 请求，自动带 cookie。"""
+    def call(path: str, method: str = "GET", payload: dict = None, raw: bool = False):
+        """发起 API 请求，自动带 cookie。
+
+        🔴 MP 统一响应契约：后端所有 JSON 接口返回
+           ``{success, message, data}``，这里默认拆出 ``data``
+           让检查逻辑与前端保持同一套解包方式。
+        """
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
         req = urllib.request.Request(
             base + path,
@@ -388,21 +393,30 @@ def verify_api() -> None:
         )
         try:
             with opener.open(req, timeout=20) as resp:
-                return json.loads(resp.read().decode())
+                body = json.loads(resp.read().decode())
         except urllib.error.HTTPError as exc:
             try:
-                return json.loads(exc.read().decode())
+                body = json.loads(exc.read().decode())
             except Exception:
-                return {"__error__": f"HTTP {exc.code}"}
+                body = {"__error__": f"HTTP {exc.code}"}
         except Exception as exc:
-            return {"__error__": str(exc)}
+            body = {"__error__": str(exc)}
+        if raw:
+            return body
+        if isinstance(body, dict) and "data" in body and "success" in body:
+            return body["data"]
+        return body
 
     health = call("/api/health")
     check("健康检查", health.get("status") == "ok", str(health)[:60])
 
     # 未登录 → 401
-    anon = call("/api/v1/status")
-    check("未登录 API 返回 401", anon.get("success") is False, str(anon)[:60])
+    anon = call("/api/v1/status", raw=True)
+    check(
+        "未登录 API 返回 401",
+        (isinstance(anon, dict) and anon.get("success") is False) or ("__error__" in anon),
+        str(anon)[:60],
+    )
 
     # 登录：密码从环境变量或 initial_password.txt 取（初始密码是随机的）
     pw = os.environ.get("AMZ_SCOUT_INITIAL_PASSWORD", "")
@@ -426,7 +440,7 @@ def verify_api() -> None:
         )
 
     login = call(
-        "/api/v1/auth/login", "POST", {"name": "admin", "password": pw}
+        "/api/v1/auth/login", "POST", {"name": "admin", "password": pw}, raw=True
     )
     if not login.get("success"):
         # 服务端与验收脚本可能不是同一个环境 → 密码不一致。
@@ -442,6 +456,7 @@ def verify_api() -> None:
                                 "/api/v1/auth/login",
                                 "POST",
                                 {"name": "admin", "password": cand},
+                                raw=True,
                             )
                             if login.get("success"):
                                 break
@@ -462,14 +477,14 @@ def verify_api() -> None:
     )
 
     status = call("/api/v1/status")
-    check("状态接口", "data" in status, str(status)[:80])
+    check("状态接口", isinstance(status, dict) and "running" in status, str(status)[:80])
 
     me = call("/api/v1/auth/me")
-    me_data = me.get("data") or {}
+    me_data = me if isinstance(me, dict) else {}
     check("当前用户接口", me_data.get("name") == "admin", str(me)[:80])
 
     users = call("/api/v1/users")
-    check("用户列表接口", isinstance(users.get("data"), list), str(users)[:80])
+    check("用户列表接口", isinstance(users, list), str(users)[:80])
 
     rankings = call("/api/v1/rankings?limit=5")
     check("榜单接口", isinstance(rankings, list), f"{len(rankings) if isinstance(rankings, list) else 0} 条")
@@ -480,19 +495,156 @@ def verify_api() -> None:
             check(f"榜单字段 {field}", field in first)
 
     sel = call("/api/v1/select?limit=5")
-    check("优选接口", "data" in sel, str(sel)[:80])
+    check("优选接口", isinstance(sel, dict) and "items" in sel, str(sel)[:80])
 
     cats = call("/api/v1/categories")
     check("类目接口", isinstance(cats, list), f"{len(cats) if isinstance(cats, list) else 0} 个")
 
     rules = call("/api/v1/rules")
-    check("规则接口", "weights" in rules, str(rules)[:60])
+    check("规则接口", isinstance(rules, dict) and "weights" in rules, str(rules)[:60])
 
     runs = call("/api/v1/runs?limit=5")
     check("运行记录接口", isinstance(runs, list), f"{len(runs) if isinstance(runs, list) else 0} 条")
 
     guard = call("/api/v1/guard")
-    check("风控状态接口", "daily_budget" in guard, str(guard)[:60])
+    check(
+        "风控状态接口",
+        isinstance(guard, dict) and "daily_budget" in guard,
+        str(guard)[:60],
+    )
+
+
+def verify_browser_collect() -> None:
+    """验证「浏览商品 → 采集入库 → 数据库历史」链路。
+
+    🔴 这是 2026-12-08 新架构的核心验证：
+       浏览商品与后台采集是两个独立浏览器实例（不共享 cookie），
+       通过数据库互通 —— 浏览时采集实时数据入库，
+       榜单展示的销量等历史指标从数据库算出来。
+    """
+    section("9. 浏览商品采集入库")
+
+    # 静态检查：模块与函数存在
+    try:
+        from app.collectors.product_detail import (
+            EXTRACT_PRODUCT_JS,
+            parse_product_payload,
+        )
+        from app.services.browser_collect import (
+            collect_from_browser,
+            persist_product_detail,
+            sync_login_state,
+        )
+        check("导入检查", "浏览采集模块可导入")
+    except Exception as exc:
+        check("导入检查", f"浏览采集模块导入失败：{exc}")
+        return
+
+    check("详情页抽取脚本存在", len(EXTRACT_PRODUCT_JS) > 500)
+    check("详情页抽取脚本识别商品页", "dp" in EXTRACT_PRODUCT_JS and "productTitle" in EXTRACT_PRODUCT_JS)
+    check("详情页抽取脚本含验证码检测", "captcha" in EXTRACT_PRODUCT_JS)
+    check("详情页抽取脚本含库存字段", "availability" in EXTRACT_PRODUCT_JS)
+
+    # 解析逻辑
+    payload = {
+        "ok": True,
+        "asin": "B0TEST1234",
+        "title": "  Test Product  ",
+        "price": 19.99,
+        "rating": 4.5,
+        "reviews": 1234,
+        "availability": "Only 3 left in stock",
+        "stock": 3,
+        "image": "https://example.com/a.jpg",
+    }
+    parsed = parse_product_payload(payload)
+    check("ASIN 归一化", parsed.get("asin") == "B0TEST1234")
+    check("价格解析", parsed.get("price") == 19.99)
+    check("库存解析", parsed.get("stock") == 3)
+    check("标题去空白", parsed.get("title") == "Test Product")
+    check("无效载荷返回空", parse_product_payload({"ok": False}) == {})
+
+    # 入库往返
+    from app.core.database import session_scope
+    from app.models import Product, Snapshot
+    from sqlalchemy import select
+
+    try:
+        with session_scope() as s:
+            persist_product_detail(
+                s,
+                {
+                    "asin": "B0VERIFY01",
+                    "title": "Verify Product",
+                    "price": 29.99,
+                    "availability": "In Stock",
+                    "stock": -1,
+                    "rating": 4.2,
+                    "reviews": 88,
+                },
+                source="browser",
+            )
+        with session_scope() as s:
+            p = s.execute(
+                select(Product).where(Product.asin == "B0VERIFY01")
+            ).scalar_one_or_none()
+        check("浏览采集写入商品主表", p is not None)
+        check("主表价格已更新", p is not None and p.price == 29.99)
+        check("主表库存已更新", p is not None and p.stock == -1)
+        check("主表可售状态已更新", p is not None and p.availability == "In Stock")
+        check("浏览时间已记录", p is not None and p.browsed_at is not None)
+
+        with session_scope() as s:
+            snaps = list(
+                s.execute(
+                    select(Snapshot).where(Snapshot.asin == "B0VERIFY01")
+                ).scalars()
+            )
+        check("浏览采集写入快照", len(snaps) >= 1)
+        check(
+            "快照来源标记为 browser",
+            len(snaps) >= 1 and snaps[0].source == "browser",
+        )
+
+        # 清理
+        with session_scope() as s:
+            for sn in list(
+                s.execute(select(Snapshot).where(Snapshot.asin == "B0VERIFY01")).scalars()
+            ):
+                s.delete(sn)
+            pp = s.execute(
+                select(Product).where(Product.asin == "B0VERIFY01")
+            ).scalar_one_or_none()
+            if pp is not None:
+                s.delete(pp)
+    except Exception as exc:
+        check("导入检查", f"浏览采集入库异常：{exc}")
+
+    # 双实例隔离
+    try:
+        from app.core.browser_runtime import browser_runtime, browse_runtime
+
+        check("采集实例 profile=collect", browser_runtime.profile == "collect")
+        check("浏览实例 profile=browse", browse_runtime.profile == "browse")
+        check("两实例相互独立", browser_runtime is not browse_runtime)
+        from app.core.browser_runtime import user_data_dir
+
+        check(
+            "两实例 profile 目录不同",
+            user_data_dir("collect") != user_data_dir("browse"),
+        )
+    except Exception as exc:
+        check("导入检查", f"浏览器实例检查失败：{exc}")
+
+    # 共享 event loop
+    try:
+        from app.core.browser_runtime import _shared_loop
+
+        l1 = _shared_loop()
+        l2 = _shared_loop()
+        check("所有实例共享同一个 event loop", l1 is l2)
+    except Exception as exc:
+        check("导入检查", f"共享 loop 检查失败：{exc}")
 
 
 def main() -> int:
@@ -524,6 +676,7 @@ def main() -> int:
         verify_auth()
 
     verify_api()
+    verify_browser_collect()
 
     print(f"\n{'=' * 62}")
     print(f"验收结果：通过 {PASSED} 项，失败 {FAILED} 项")

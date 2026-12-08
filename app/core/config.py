@@ -66,11 +66,14 @@ else:  # dev
 
 CONFIG_FILE = DATA_DIR / "config.json"
 
-# 打包环境下前端静态资源在释放目录里
+# 前端静态资源目录
+# 🔴 2026-12-09：前端改用 Vue3 + Vuetify（移植自 MoviePilot），
+#    构建产物在 frontend/dist/。旧的原生 JS 版（web/）保留作为回退。
 if IS_FROZEN:
     WEB_DIR = Path(getattr(sys, "_MEIPASS", BASE_DIR)) / "web"
 else:
-    WEB_DIR = BASE_DIR / "web"
+    _NEW_FRONTEND = BASE_DIR / "frontend" / "dist"
+    WEB_DIR = _NEW_FRONTEND if _NEW_FRONTEND.exists() else BASE_DIR / "web"
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "system": {

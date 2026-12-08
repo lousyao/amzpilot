@@ -137,6 +137,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     request_stop()
     apscheduler.shutdown(wait=True)
+
+    # 🔴 关闭所有浏览器实例 —— 必须走正常关闭流程。
+    #    强杀进程会让 Chromium 的 lockfile 留在 profile 里，
+    #    下次启动直接秒退（表现为 "Connection closed while reading from the driver"）。
+    try:
+        from app.core.browser_runtime import close_all
+
+        close_all()
+        logger.info("[browser] 浏览器实例已关闭")
+    except Exception as exc:
+        logger.warning("[browser] 关闭浏览器失败：%s", exc)
+
     logger.info("[amzpilot] 已停止")
 
 
@@ -205,7 +217,7 @@ def login_page() -> FileResponse:
 @app.get("/favicon.ico")
 def favicon() -> Response:
     """站点图标（避免浏览器 404 噪音）。"""
-    icon = WEB_DIR / "static" / "favicon.svg"
-    if icon.exists():
-        return FileResponse(icon, media_type="image/svg+xml")
+    for candidate in (WEB_DIR / "favicon.ico", WEB_DIR / "static" / "favicon.svg"):
+        if candidate.exists():
+            return FileResponse(candidate)
     return Response(status_code=204)

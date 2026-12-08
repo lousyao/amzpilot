@@ -80,3 +80,11 @@ dist_shell/
 
 # ---------- 文档不入库（发布不需要 README，文件保留本地）----------
 README.md
+
+# ---------- 前端工程（Vue3 + Vuetify，移植自 MoviePilot）----------
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/.toolkit/
+*.tsbuildinfo
+.bak/

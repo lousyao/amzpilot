@@ -7,13 +7,15 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
+
+from app.api.response import Response as ApiResponse, ResponseAPIRouter
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
 
 from app.services.browser import PROXY_PREFIX, browser_service
 
-router = APIRouter()
+router = ResponseAPIRouter()
 
 
 class NavigateRequest(BaseModel):
@@ -24,20 +26,29 @@ class NavigateRequest(BaseModel):
 
 
 @router.post("/browser/navigate")
-def navigate(payload: NavigateRequest) -> Dict[str, Any]:
-    """打开页面并返回页面信息（不含 HTML，前端通过 /browser/view 取）。"""
+def navigate(payload: NavigateRequest) -> ApiResponse:
+    """打开页面并返回页面信息（不含 HTML，前端通过 /browser/view 取）。
+
+    🔴 人机验证检测：亚马逊把风控挑战页重定向到 /checkpoint/continue。
+       这里明确标记出来，前端据此提示用户「请在此页手动完成验证」——
+       浏览商品用的是独立浏览器实例，人工过完验证后 cookie 落盘，
+       后续的采集入库就能直接继续。
+    """
     state = browser_service.navigate(payload.url, wait=payload.wait)
     if state.error:
-        return {"success": False, "message": state.error, "data": state.to_dict()}
-    return {"success": True, "message": "已加载", "data": state.to_dict()}
-
-
+        # 🔴 失败走 HTTPException：状态码正确，且由统一异常处理器转成 Response 结构
+        raise HTTPException(status_code=400, detail=state.error)
+    data = state.to_dict()
+    if "/checkpoint/" in (state.final_url or "") or "captcha" in (
+        state.final_url or ""
+    ).lower():
+        data["captcha"] = True
+        return ApiResponse(success=True, message="亚马逊要求人机验证，请在本页完成验证（验证后页面会自动刷新）", data=data)
+    return ApiResponse(success=True, message="已加载", data=data)
 @router.get("/browser/state")
 def get_state() -> Dict[str, Any]:
     """当前页面状态。"""
-    return {"success": True, "data": browser_service.state().to_dict()}
-
-
+    return browser_service.state().to_dict()
 @router.get("/browser/view", response_class=HTMLResponse)
 def view() -> HTMLResponse:
     """渲染当前页面（改写后的 HTML），供前端 iframe 加载。"""
@@ -65,7 +76,7 @@ def view() -> HTMLResponse:
                 "media-src 'self' data: blob: https:"
             ),
             "Cache-Control": "no-store",
-        },
+        }
     )
 
 
@@ -81,6 +92,51 @@ def proxy_resource(u: str = Query(..., description="原始资源 URL")) -> Respo
         media_type=ctype,
         headers={"Cache-Control": "public, max-age=3600"},
     )
+
+
+@router.post("/browser/collect")
+def collect_current_page(payload: NavigateRequest) -> Dict[str, Any]:
+    """采集当前浏览页面的商品数据入库。
+
+    🔴 这是「浏览商品」与「后台采集」之间的桥梁（2026-12-08）：
+       两个浏览器实例不共享 cookie，改为通过数据库互通 ——
+       用户浏览时顺手把该商品的价格/库存/评分等实时数据收进库，
+       榜单页展示的销量等历史指标再从库里算出来。
+
+    详情页 → 抽商品详情；榜单页 → 抽榜单条目。
+    """
+    from app.services.browser_collect import collect_from_browser
+
+    state = browser_service.state()
+    url = state.final_url or payload.url
+    if not url:
+        raise HTTPException(status_code=400, detail="尚未打开任何页面")
+    # 🔴 renavigate=False：复用【当前已打开的页面】抽取，
+    #    不再重复请求亚马逊（用户刚浏览完就点采集的场景）。
+    result = collect_from_browser(url, wait=payload.wait, renavigate=False)
+    return {
+        "success": bool(result.get("ok")),
+        "message": result.get("message", ""),
+        "data": result,
+    }
+
+
+@router.post("/browser/sync-login")
+def sync_login_state() -> Dict[str, Any]:
+    """把浏览商品实例的登录态同步到采集实例。
+
+    🔴 两个浏览器实例刻意不共享 profile（人工浏览不干扰无人值守采集），
+       但亚马逊的人机验证是账号/IP 级的 —— 用户在浏览页手动过了验证后，
+       可以显式把登录态同步给采集实例，避免采集反复撞墙。
+    """
+    from app.services.browser_collect import sync_login_state
+
+    result = sync_login_state()
+    return {
+        "success": bool(result.get("ok")),
+        "message": result.get("message", ""),
+        "data": result,
+    }
 
 
 @router.post("/browser/category")
@@ -105,12 +161,7 @@ def add_category_from_browser(payload: NavigateRequest) -> Dict[str, Any]:
     cats = config.get("categories", default=[]) or []
     cat_id = f"{hint.get('slug', 'amazon')}-{hint.get('node_id', '')}".strip("-")
     if any(c.get("id") == cat_id for c in cats):
-        return {
-            "success": True,
-            "message": f"类目「{hint.get('category_name') or cat_id}」已在采集列表中",
-            "data": {"id": cat_id, "existed": True},
-        }
-
+        return {"id": cat_id, "existed": True}
     cats.append(
         {
             "id": cat_id,
@@ -126,17 +177,11 @@ def add_category_from_browser(payload: NavigateRequest) -> Dict[str, Any]:
         scout.sync_categories(session)
 
     return {
-        "success": True,
-        "message": f"已添加类目：{hint.get('category_name') or cat_id}",
-        "data": {
             "id": cat_id,
             "name": hint.get("category_name", ""),
             "path": hint["path"],
             "existed": False,
-        },
-    }
-
-
+        }
 def session_scope_ctx():
     """延迟导入会话上下文（避免模块级循环导入）。"""
     from app.core.database import session_scope

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Response
+
+from app.api.response import Response as ApiResponse, ResponseAPIRouter
 
 from app.core.config import config
 from app.schemas import RulesOut, RulesUpdate, SystemConfigOut, SystemConfigUpdate
 
-router = APIRouter()
+router = ResponseAPIRouter()
 
 
 # ---------------------------------------------------------------- 规则
@@ -21,16 +23,14 @@ def get_rules() -> RulesOut:
 
 
 @router.put("/rules")
-def update_rules(payload: RulesUpdate) -> Dict[str, Any]:
+def update_rules(payload: RulesUpdate) -> ApiResponse:
     """更新规则配置（局部更新，未传字段保持不变）。"""
     patch = {k: v for k, v in payload.model_dump().items() if v is not None}
     if patch:
         current = config.get("rules", default={}) or {}
         patch["version"] = int(current.get("version", 1)) + 1
     merged = config.update(patch, section="rules")
-    return {"success": True, "message": "规则已保存", "data": merged}
-
-
+    return ApiResponse(success=True, message="规则已保存", data=merged)
 # ---------------------------------------------------------------- 系统参数
 
 @router.get("/system", response_model=SystemConfigOut)
@@ -40,7 +40,7 @@ def get_system_config() -> SystemConfigOut:
 
 
 @router.put("/system")
-def update_system_config(payload: SystemConfigUpdate) -> Dict[str, Any]:
+def update_system_config(payload: SystemConfigUpdate) -> ApiResponse:
     """更新系统参数。"""
     patch = {k: v for k, v in payload.model_dump().items() if v is not None}
     merged = config.update(patch, section="system")
@@ -56,4 +56,4 @@ def update_system_config(payload: SystemConfigUpdate) -> Dict[str, Any]:
         except Exception as exc:
             merged["proxy_error"] = str(exc)
 
-    return {"success": True, "message": "系统参数已保存", "data": merged}
+    return ApiResponse(success=True, message="系统参数已保存", data=merged)

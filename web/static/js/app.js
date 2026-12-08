@@ -244,10 +244,16 @@ function renderCards() {
 
   grid.innerHTML = state.items.map((it) => {
     const trend = it.trend || (state.view === 'shortlist' ? '' : 'stable');
-    // 销量来自卖家精灵插件；未安装插件时为 null，此时明确标注而不是显示空值
+    // 🔴 销量来源有三档（2026-12-08）：
+    //    plugin    —— 卖家精灵插件的真实销量
+    //    estimated —— 无插件时按【评论数增速】从数据库历史反推的估算值
+    //    none      —— 历史数据还不够（至少要有两次不同时间的采样）
     const hasSales = it.sales_30d !== null && it.sales_30d !== undefined;
-    const sales = hasSales ? fmtNum(it.sales_30d) : '未采集';
-    const salesLabel = hasSales ? '近30天销量' : '销量（需插件）';
+    const src2 = it.sales_source || 'none';
+    const sales = hasSales ? fmtNum(it.sales_30d) : '待积累';
+    const salesLabel = src2 === 'plugin'
+      ? '近30天销量'
+      : (src2 === 'estimated' ? '近30天销量（估算）' : '销量（待积累历史）');
     const img = it.image_url
       ? `<img src="${esc(it.image_url)}" alt="${esc(it.title)}" loading="lazy"
             onerror="this.parentElement.innerHTML='<span style=\'color:#999;font-size:11px\'>无图</span>'">`
@@ -324,10 +330,22 @@ async function openDetail(asin) {
     if (value === null || value === undefined || value === '') return;
     kv.push(`<div class="kv"><div class="kv-label">${label}</div><div class="kv-value ${cls}">${value}</div></div>`);
   };
-  add('近30天销量', fmtNum(item.sales_30d), 'sales');
+  // 🔴 销量来源标注（2026-12-08）：真实 / 估算 / 待积累
+  const _src = item.sales_source || 'none';
+  const _salesTag = _src === 'plugin' ? '' : (_src === 'estimated' ? '（估算）' : '（待积累）');
+  add('近30天销量' + _salesTag, fmtNum(item.sales_30d), 'sales');
   add('单价', fmtPrice(item.price), 'price');
+  add('划线价', fmtPrice(item.list_price));
   add('评分', item.rating !== null ? `★ ${Number(item.rating).toFixed(1)}` : null);
   add('评论数', fmtNum(item.reviews));
+  // ---- 浏览采集的实时字段（2026-12-08 新增）----
+  add('库存状态', item.availability);
+  add('剩余库存', item.stock !== null && item.stock !== undefined
+    ? (item.stock > 0 ? `${item.stock} 件` : (item.stock === 0 ? '无货' : '有货'))
+    : null);
+  add('历史采样次数', item.appearances ? `${item.appearances} 次` : null);
+  add('库存变化', item.stock_delta ? `${item.stock_delta > 0 ? '+' : ''}${item.stock_delta}` : null);
+  add('首次上架', item.date_first_available);
   add('上架天数', item.listed_days !== null ? `${item.listed_days} 天` : null);
   add('FBA 费用', item.fba_fee !== null ? fmtPrice(item.fba_fee) : null);
   add('毛利率', item.gross_margin !== null ? Number(item.gross_margin).toFixed(1) + '%' : null);
@@ -1022,6 +1040,8 @@ function init() {
     if (!e.target.closest('.site-menu')) $('#site-menu-panel')?.classList.remove('show');
   });
   $('#browser-cat')?.addEventListener('click', browserAddCategory);
+  $('#browser-collect')?.addEventListener('click', browserCollect);
+  $('#browser-sync')?.addEventListener('click', browserSyncLogin);
   $('#browser-url')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') browserGo(); });
   $('#challenge-go')?.addEventListener('click', goHandleChallenge);
   $('#challenge-ignore')?.addEventListener('click', () => {

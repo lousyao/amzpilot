@@ -170,6 +170,9 @@ def select_products(
     trend_map = trend_engine.analyze(session, rank_rise_threshold=threshold)
     trends = {asin: info.get("trend", "new") for asin, info in trend_map.items()}
 
+    # 🔴 销量等历史派生指标来自数据库快照序列（不是单次抓取值）
+    enrich_with_history(session, items)
+
     passed, rejected = rule_engine.evaluate(items, rules, trends)
 
     # 组装返回
@@ -247,7 +250,69 @@ def product_to_dict(p: Product) -> Dict[str, Any]:
         "seller": p.seller,
         "variants": p.variants,
         "organic_terms": p.organic_terms,
+        # 浏览商品采集的实时字段
+        "list_price": p.list_price,
+        "availability": p.availability,
+        "stock": p.stock,
+        "merchant": p.merchant,
+        "date_first_available": p.date_first_available,
+        "browsed_at": p.browsed_at.isoformat() if p.browsed_at else None,
         "status": p.status,
         "first_seen": p.first_seen.isoformat() if p.first_seen else None,
         "last_seen": p.last_seen.isoformat() if p.last_seen else None,
     }
+
+
+def enrich_with_history(
+    session: Session,
+    items: List[Dict[str, Any]],
+    limit_per_asin: int = 30,
+) -> List[Dict[str, Any]]:
+    """用数据库历史快照给商品列表补充「历史派生指标」。
+
+    🔴 用户要求（2026-12-08）：「展示的销量数据是数据库的」。
+       所以列表里的销量不直接用单次抓取值，而是：
+       - 有插件字段 → 用真实 sales_30d；
+       - 无插件字段 → 用评论数增速反推的估算值（est_sales_30d）；
+       - 附带出现次数、库存变化、日均增长。
+
+    Args:
+        session: 数据库会话。
+        items: :func:`product_to_dict` 产出的商品字典列表。
+        limit_per_asin: 每个 ASIN 参与计算的历史深度。
+
+    Returns:
+        补齐历史指标的同结构列表（入参对象被就地修改）。
+    """
+    from app.analysis import trend as trend_engine
+
+    if not items:
+        return items
+
+    asins = [i.get("asin") for i in items if i.get("asin")]
+    if not asins:
+        return items
+
+    history = trend_engine.load_history(session, asins, limit_per_asin=limit_per_asin)
+    for item in items:
+        snaps = history.get(item.get("asin", ""), [])
+        if not snaps:
+            item.setdefault("est_sales_30d", None)
+            item.setdefault("sales_source", "none")
+            item.setdefault("daily_growth", None)
+            item.setdefault("review_delta", 0)
+            item.setdefault("appearances", 0)
+            item.setdefault("stock_delta", 0)
+            continue
+        info = trend_engine.compute_trend(snaps)
+        item["est_sales_30d"] = info.get("est_sales_30d")
+        item["sales_source"] = info.get("sales_source", "none")
+        item["daily_growth"] = info.get("daily_growth")
+        item["review_delta"] = info.get("review_delta", 0)
+        item["appearances"] = info.get("appearances", len(snaps))
+        item["stock_delta"] = info.get("stock_delta", 0)
+        # 🔴 没有真实销量字段时，把估算值放到 sales_30d ——
+        #    前端展示「销量」就用这个字段，不用改前端。
+        if not item.get("sales_30d") and info.get("est_sales_30d"):
+            item["sales_30d"] = info["est_sales_30d"]
+    return items

@@ -1,12 +1,21 @@
 """走势分析：从历史快照计算排名趋势、上榜次数、销量增速。
 
 数据来源：``snapshots`` 表按 asin 的时间序列。
+🔴 快照有两个来源（2026-12-08）：
+   - ``ranking``：后台榜单定时采集
+   - ``browser``：用户在「浏览商品」页浏览时顺手采集
+   两者合成同一条序列 —— 浏览时看到的价格/库存变化也算进历史。
 
 趋势定义：
 - ``rising``  最近一次排名比上一次上升 ≥ 阈值（默认 3 位）
 - ``falling`` 最近一次排名比上一次下降 ≥ 阈值
 - ``stable``  波动在阈值内
 - ``new``     只出现过一次，无可比历史
+
+销量估算（``estimate_sales``）：
+- 插件没装时没有真实销量字段 → 用【评论数增速】反推日均销量。
+- 原理：亚马逊评论有滞后但与销量正相关，一个新评论约对应若干单。
+- 🔴 这是【估算值】，不是平台真实销量，字段名带 ``est_`` 前缀区分。
 """
 
 from __future__ import annotations
@@ -19,6 +28,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import Snapshot
+
+# 评论数 → 销量的经验系数：一个评论对应的订单数区间中值。
+# 亚马逊的评论率大致在 1%-3%（低频品类低、高频品类高），
+# 这里取 2% 作为中性估计，误差在数量级内可接受。
+REVIEW_TO_ORDER_RATIO = 0.02
+# 单个评论对应的订单数（保守区间中值）
+REVIEWS_PER_ORDER = 50
 
 
 def load_history(
@@ -47,6 +63,62 @@ def load_history(
     return {k: v[-limit_per_asin:] for k, v in grouped.items()}
 
 
+def estimate_sales(
+    snapshots: Sequence[Snapshot],
+) -> Dict[str, Any]:
+    """估算销量（插件字段缺失时的兜底）。
+
+    优先用真实 ``sales_30d``；没有就用评论数增速反推：
+    ``日均销量 ≈ 期间新增评论数 / 期间天数 × 单评论对应订单数``。
+
+    Args:
+        snapshots: 该 ASIN 的历史快照（时间升序）。
+
+    Returns:
+        ``{"est_sales_30d": int|None, "sales_source": str,
+        "daily_growth": float|None, "review_delta": int}``。
+    """
+    result: Dict[str, Any] = {
+        "est_sales_30d": None,
+        "sales_source": "none",
+        "daily_growth": None,
+        "review_delta": 0,
+    }
+    if not snapshots:
+        return result
+
+    # 1) 有真实销量字段（装了卖家精灵插件）→ 直接用
+    sales = [s.sales_30d for s in snapshots if s.sales_30d is not None]
+    if sales:
+        result["est_sales_30d"] = sales[-1]
+        result["sales_source"] = "plugin"
+        if len(sales) >= 2:
+            result["daily_growth"] = round(
+                (sales[-1] - sales[0]) / max(1, len(sales) - 1), 2
+            )
+        return result
+
+    # 2) 无插件 → 用评论数增速反推
+    reviewed = [(s.captured_at, s.reviews) for s in snapshots if s.reviews is not None]
+    if len(reviewed) < 2:
+        return result
+
+    (t0, r0), (t1, r1) = reviewed[0], reviewed[-1]
+    days = max((t1 - t0).total_seconds() / 86400.0, 1.0)
+    review_delta = max(int(r1) - int(r0), 0)
+    result["review_delta"] = review_delta
+
+    if review_delta <= 0:
+        return result
+
+    daily_reviews = review_delta / days
+    daily_orders = daily_reviews * REVIEWS_PER_ORDER
+    result["est_sales_30d"] = int(round(daily_orders * 30))
+    result["sales_source"] = "estimated"
+    result["daily_growth"] = round(daily_reviews, 3)
+    return result
+
+
 def compute_trend(
     snapshots: Sequence[Snapshot], rank_rise_threshold: int = 3
 ) -> Dict[str, Any]:
@@ -58,7 +130,7 @@ def compute_trend(
 
     Returns:
         含 ``trend`` / ``rank_delta`` / ``appearances`` / ``price_delta`` /
-        ``sales_delta`` / ``points`` 的字典。
+        ``sales_delta`` / ``points`` / ``est_sales_30d`` 的字典。
     """
     points: List[Dict[str, Any]] = [
         {
@@ -68,6 +140,9 @@ def compute_trend(
             "rating": s.rating,
             "reviews": s.reviews,
             "sales_30d": s.sales_30d,
+            # 🔴 getattr 兼容：测试用的 FakeSnap 可能没有这些新字段
+            "stock": getattr(s, "stock", None),
+            "source": getattr(s, "source", "ranking"),
         }
         for s in snapshots
     ]
@@ -82,6 +157,7 @@ def compute_trend(
     }
 
     if not snapshots:
+        result.update(estimate_sales(snapshots))
         return result
 
     ranked = [s for s in snapshots if s.rank is not None]
@@ -109,6 +185,17 @@ def compute_trend(
     if len(sales) >= 2:
         result["sales_delta"] = sales[-1] - sales[0]
 
+    # 库存变化（浏览采集才有）—— getattr 兼容 FakeSnap
+    stocks = [
+        getattr(s, "stock", None) for s in snapshots
+        if getattr(s, "stock", None) is not None
+    ]
+    if len(stocks) >= 2:
+        result["stock_delta"] = stocks[-1] - stocks[0]
+    else:
+        result["stock_delta"] = 0
+
+    result.update(estimate_sales(snapshots))
     return result
 
 
