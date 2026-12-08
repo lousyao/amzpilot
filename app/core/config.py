@@ -83,6 +83,9 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "proxy_type": "system",
         "proxy_host": "",
         "proxy_port": 0,
+        # 初始管理员密码（仅首次创建用户时使用，之后在「我的账户」页修改）
+        # 可用环境变量 AMZ_SCOUT_INITIAL_PASSWORD 覆盖
+        "initial_password": "amzscout",
         # 端口约定：反代端口 = 用户访问入口，API 端口 = 后端
         # 反代端口 = 用户浏览器访问入口；API 端口 = FastAPI 后端
         "listen_proxy_port": 3555,

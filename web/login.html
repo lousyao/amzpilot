@@ -74,8 +74,9 @@
     </form>
 
     <div class="login-tip" id="login-tip" style="display:none">
-      默认用户名为 <code>admin</code>。初始密码见程序目录下的
-      <code>data/initial_password.txt</code>，登录后请在「我的账户」页修改。
+      初始账号 <code id="tip-user">admin</code> /
+      初始密码 <code id="tip-pass">（见 data/initial_password.txt）</code>，
+      登录后请在「我的账户」页修改密码。
     </div>
   </div>
 </div>
@@ -128,6 +129,7 @@ api('/auth/setup').then((r) => {
   const d = r.data || {};
   if (d.is_default_password) {
     document.getElementById('login-tip').style.display = '';
+    if (d.name) document.getElementById('tip-user').textContent = d.name;
   }
 }).catch(() => {});
 </script>

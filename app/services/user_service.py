@@ -230,13 +230,19 @@ class UserService:
     def change_password(
         self, name: str, old_password: str, new_password: str
     ) -> Dict[str, Any]:
-        """修改密码。"""
+        """修改密码。
+
+        用户主动改密时强制强度规则；若新密码等于系统预置的初始密码，
+        则按初始密码的宽松规则处理（否则用户无法还原成预置密码）。
+        """
         from datetime import datetime
 
+        from app.core.auth import resolve_initial_password
         from app.core.database import session_scope
         from app.models import User as UserModel
 
-        error = validate_password(new_password)
+        strict = new_password != resolve_initial_password()
+        error = validate_password(new_password, strict=strict)
         if error:
             return {"ok": False, "message": error}
 

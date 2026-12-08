@@ -26,6 +26,13 @@ os.environ.setdefault("AMZ_SCOUT_ENV", "test")
 BASE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE_DIR))
 
+# 服务端可能在别的环境（dev/prod），密码文件目录都要找
+DATA_DIR_CANDIDATES = [
+    BASE_DIR / "data",
+    BASE_DIR / "data_test",
+    BASE_DIR / "data_prod",
+]
+
 PASSED = 0
 FAILED = 0
 
@@ -342,14 +349,17 @@ def verify_auth() -> None:
             current_pw = ""
 
     if current_pw:
-        res = user_service.change_password("admin", current_pw, "newpass123")
+        # 已知当前密码 → 改成合规新密码 → 验证旧密码被拒 → 改回初始密码
+        res = user_service.change_password("admin", current_pw, "Abc12345xyz")
         check("改密码成功", res["ok"], res.get("message", ""))
-        res = user_service.change_password("admin", "wrongold", "another123")
+        check("新密码可登录", bool(user_service.authenticate("admin", "Abc12345xyz")))
+        res = user_service.change_password("admin", "wrongold", "Another123xyz")
         check("原密码错误被拒", not res["ok"])
-        # 改回初始密码，保持环境干净
-        user_service.change_password("admin", "newpass123", current_pw)
+        # 还原为初始密码，保持环境干净（初始密码豁免强度规则）
+        back = user_service.change_password("admin", "Abc12345xyz", current_pw)
+        check("密码已还原", back["ok"], back.get("message", ""))
     else:
-        check("改密码成功", True, "跳过（admin 密码非预期值，未改动）")
+        check("改密码成功", True, "跳过（未知 admin 密码，未改动）")
 
 
 def verify_api() -> None:
@@ -396,9 +406,7 @@ def verify_api() -> None:
     pw = os.environ.get("AMZ_SCOUT_INITIAL_PASSWORD", "")
     if not pw:
         try:
-            from app.core.config import DATA_DIR
-
-            pw_file = DATA_DIR / "initial_password.txt"
+            pw_file = DATA_DIR_CANDIDATES[0] / "initial_password.txt"
             if pw_file.exists():
                 for line in pw_file.read_text(encoding="utf-8").splitlines():
                     if "初始密码" in line:
@@ -418,13 +426,45 @@ def verify_api() -> None:
     login = call(
         "/api/v1/auth/login", "POST", {"name": "admin", "password": pw}
     )
-    check("登录成功", login.get("success") is True, str(login)[:80])
+    if not login.get("success"):
+        # 服务端与验收脚本可能不是同一个环境 → 密码不一致。
+        # 用服务端的密码文件兜底；仍失败则给出可操作的提示。
+        for cand_dir in DATA_DIR_CANDIDATES:
+            try:
+                pw_file = cand_dir / "initial_password.txt"
+                if pw_file.exists():
+                    for line in pw_file.read_text(encoding="utf-8").splitlines():
+                        if "初始密码" in line:
+                            cand = line.split(":", 1)[-1].strip()
+                            login = call(
+                                "/api/v1/auth/login",
+                                "POST",
+                                {"name": "admin", "password": cand},
+                            )
+                            if login.get("success"):
+                                break
+            except Exception:
+                continue
+            if login.get("success"):
+                break
+    if not login.get("success"):
+        print(
+            "  [提示] 服务端账号密码与验收环境不一致；"
+            "请用环境变量 AMZ_SCOUT_INITIAL_PASSWORD 指定服务端当前密码，"
+            "或删除服务端的 data/initial_password.txt 后重启服务重置。"
+        )
+    check(
+        "登录成功",
+        login.get("success") is True,
+        str(login)[:80],
+    )
 
     status = call("/api/v1/status")
     check("状态接口", "data" in status, str(status)[:80])
 
     me = call("/api/v1/auth/me")
-    check("当前用户接口", me.get("data", {}).get("name") == "admin", str(me)[:80])
+    me_data = me.get("data") or {}
+    check("当前用户接口", me_data.get("name") == "admin", str(me)[:80])
 
     users = call("/api/v1/users")
     check("用户列表接口", isinstance(users.get("data"), list), str(users)[:80])

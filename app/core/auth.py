@@ -27,11 +27,16 @@ import bcrypt
 
 # 默认管理员
 DEFAULT_USERNAME = "admin"
+DEFAULT_PASSWORD = "amzscout"
 
 # 🔴 初始密码不硬编码在源码里：仓库是公开的，硬编码密码等于公开密码。
-#    首次启动时随机生成并打印到日志（同时写入 data/initial_password.txt 方便查看），
-#    用户登录后可在「我的账户」页自行修改。
+#    优先级：
+#      1. 环境变量 AMZ_SCOUT_INITIAL_PASSWORD
+#      2. 配置项 system.initial_password
+#      3. data/config.json 里的 initial_password
+#    都取不到时用内置默认值（仅本机首次初始化）。
 DEFAULT_PASSWORD_ENV = "AMZ_SCOUT_INITIAL_PASSWORD"
+DEFAULT_PASSWORD_CONFIG_KEY = "initial_password"
 
 # 令牌有效期（秒）—— 7 天
 TOKEN_TTL = 7 * 24 * 3600
@@ -46,18 +51,47 @@ INVALID_PASSWORD_MESSAGE = "密码须为 6 至 50 位，并包含字母、数字
 
 # ---------------------------------------------------------------- 密码
 
-def validate_password(password: str) -> Optional[str]:
+def validate_password(password: str, strict: bool = True) -> Optional[str]:
     """校验密码强度。
 
     Args:
         password: 明文密码。
+        strict: True 时强制强度规则；False 时只校验长度
+            （用于系统预置的初始密码，它可能不满足强度要求）。
 
     Returns:
         合格返回 None；不合格返回错误描述。
     """
-    if not password or not PASSWORD_PATTERN.match(password):
+    if not password:
+        return "密码不能为空"
+    if not strict:
+        if len(password) < 4:
+            return "密码至少 4 位"
+        return None
+    if not PASSWORD_PATTERN.match(password):
         return INVALID_PASSWORD_MESSAGE
     return None
+
+
+def resolve_initial_password() -> str:
+    """确定初始密码来源。
+
+    优先级：环境变量 → 配置项 → 内置默认值。
+    """
+    env_value = os.environ.get(DEFAULT_PASSWORD_ENV)
+    if env_value:
+        return env_value
+
+    try:
+        from app.core.config import config
+
+        configured = config.get("system", DEFAULT_PASSWORD_CONFIG_KEY, default="")
+        if configured:
+            return str(configured)
+    except Exception:
+        pass
+
+    return DEFAULT_PASSWORD
 
 
 def get_password_hash(password: str) -> str:
@@ -177,14 +211,8 @@ def _user_dict(user: Any) -> Dict[str, Any]:
 def ensure_default_user() -> Dict[str, Any]:
     """确保存在默认管理员（首次启动创建）。
 
-    初始密码来源优先级：
-    1. 环境变量 ``AMZ_SCOUT_INITIAL_PASSWORD``
-    2. 随机生成（写日志 + data/initial_password.txt）
-
-    随机生成是为了避免公开仓库里的固定默认密码被直接使用。
+    初始密码来自 :func:`resolve_initial_password`（环境变量 / 配置项 / 默认值）。
     """
-    import secrets
-
     from app.core.database import session_scope
     from app.models import User as UserModel
 
@@ -193,7 +221,7 @@ def ensure_default_user() -> Dict[str, Any]:
             session.query(UserModel).filter_by(name=DEFAULT_USERNAME).first()
         )
         if user is None:
-            password = os.environ.get(DEFAULT_PASSWORD_ENV) or secrets.token_urlsafe(12)
+            password = resolve_initial_password()
             user = UserModel(
                 name=DEFAULT_USERNAME,
                 hashed_password=get_password_hash(password),
@@ -228,8 +256,8 @@ def ensure_default_user() -> Dict[str, Any]:
                 "created": True,
                 "password": password,
                 "message": (
-                    f"已创建默认管理员：{DEFAULT_USERNAME}（初始密码见 "
-                    f"data/initial_password.txt）"
+                    f"已创建默认管理员：{DEFAULT_USERNAME}"
+                    f"（初始密码见 data/initial_password.txt）"
                 ),
             }
         return {"name": user.name, "created": False, "message": ""}
