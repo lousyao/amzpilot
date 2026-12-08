@@ -535,12 +535,17 @@ def run_panel() -> int:
                 if os.name == "nt":
                     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
+                env = dict(os.environ)
+                # 数据与日志放 exe 同级，不靠目录层级猜
+                env["AMZ_SCOUT_PROGRAM_DIR"] = str(BASE_DIR)
+                env.setdefault("AMZ_SCOUT_ENV", "prod")
                 subprocess.Popen(
                     [str(py), str(entry)],
                     cwd=str(entry.parent),
                     creationflags=flags,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
+                    env=env,
                 )
                 self.log_signal.emit("[面板] 服务已启动（后台运行，无命令行窗口）")
             except Exception as exc:
@@ -647,10 +652,14 @@ def _command_mode(args: List[str]) -> int:
             import subprocess
 
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+            env = dict(os.environ)
+            env["AMZ_SCOUT_PROGRAM_DIR"] = str(BASE_DIR)
+            env.setdefault("AMZ_SCOUT_ENV", "prod")
             subprocess.Popen(
                 [str(py), str(entry)], cwd=str(entry.parent),
                 creationflags=flags,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                env=env,
             )
             print("服务已启动")
             return 0

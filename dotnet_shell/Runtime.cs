@@ -239,6 +239,9 @@ namespace AMZScout
                 WindowStyle = ProcessWindowStyle.Hidden,
             };
             psi.Environment["AMZ_SCOUT_ENV"] = "prod";
+            // 🔴 显式告诉后端「exe 在哪」—— 数据与日志必须放 exe 同级，
+            //    不能靠目录层级猜（runtime/backend/ 向上几级很容易错）。
+            psi.Environment["AMZ_SCOUT_PROGRAM_DIR"] = BaseDir;
             Process.Start(psi);
         }
 

@@ -22,9 +22,32 @@ from pathlib import Path
 # 本文件所在目录（runtime/backend/）
 BACKEND_DIR = Path(__file__).resolve().parent
 
-# 程序根目录：向上两级 = exe 所在目录
-#   runtime/backend/amz_scout_backend.py → runtime/backend → runtime → <exe 同级>
-PROGRAM_DIR = BACKEND_DIR.parent.parent
+
+def _find_program_dir() -> Path:
+    """定位 exe 所在目录（数据与日志的根）。
+
+    🔴 不靠"向上几级"的硬编码 —— 目录结构一变就错。
+       优先用环境变量（面板启动时显式传入），否则从当前目录逐级向上找
+       含有 AMZScout.exe 的目录；都找不到就退回 runtime 的上一级。
+    """
+    env_dir = os.environ.get("AMZ_SCOUT_PROGRAM_DIR")
+    if env_dir:
+        return Path(env_dir).resolve()
+
+    # 逐级向上找 exe
+    for candidate in [BACKEND_DIR, *BACKEND_DIR.parents]:
+        try:
+            for f in candidate.iterdir():
+                if f.suffix.lower() == ".exe" and f.stem.lower().startswith("amz"):
+                    return candidate.resolve()
+        except OSError:
+            continue
+
+    # 兜底：runtime/backend → runtime → exe 同级
+    return BACKEND_DIR.parent.parent.resolve()
+
+
+PROGRAM_DIR = _find_program_dir()
 
 # 把后端包目录放进 sys.path（app/ 与 run.py 都在这里）
 if str(BACKEND_DIR) not in sys.path:
