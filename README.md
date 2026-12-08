@@ -306,8 +306,18 @@ amz_scout/
 
 ## API
 
+统一响应格式：`{"success": bool, "message": str, "data": any}`
+
 | 方法 | 路径 | 说明 |
 |---|---|---|
+| POST | `/api/v1/auth/login` | 登录（下发 Cookie + 令牌） |
+| POST | `/api/v1/auth/logout` | 登出 |
+| GET | `/api/v1/auth/me` | 当前用户 |
+| POST | `/api/v1/auth/password` | 修改密码 |
+| GET | `/api/v1/users` | 用户列表（管理员） |
+| POST | `/api/v1/users` | 创建用户（管理员） |
+| PUT | `/api/v1/users/{name}` | 更新用户（管理员） |
+| DELETE | `/api/v1/users/{name}` | 删除用户（管理员） |
 | GET | `/api/v1/rankings` | 榜单列表（按排名） |
 | GET | `/api/v1/rankings/{asin}` | 单品详情 |
 | GET/POST | `/api/v1/select` | 规则优选，返回带得分明细 |
