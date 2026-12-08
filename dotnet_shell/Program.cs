@@ -4,7 +4,7 @@ using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
-using System.Text.Json;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -283,8 +283,12 @@ namespace AMZScout
                 var lines = File.ReadAllLines(logFile);
                 var filtered = lines
                     .Where(l => !l.Contains("httpx:") && !l.Contains("HTTP Request:"))
-                    .TakeLast(200)
                     .ToArray();
+                // .NET Framework 4.8 没有 TakeLast，手动取尾部 200 行
+                if (filtered.Length > 200)
+                {
+                    filtered = filtered.Skip(filtered.Length - 200).ToArray();
+                }
                 if (filtered.Length == 0) return;
                 _logBox.Text = string.Join(Environment.NewLine, filtered);
                 _logBox.SelectionStart = _logBox.TextLength;

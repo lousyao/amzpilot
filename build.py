@@ -60,6 +60,58 @@ def ensure_pyinstaller() -> None:
         run([sys.executable, "-m", "pip", "install", "pyinstaller"])
 
 
+def build_dotnet_shell(dotnet: str = "") -> Optional[Path]:
+    """用 .NET SDK 编译瘦壳（net48 → 几十 KB 的 exe）。
+
+    .NET Framework 4.8 是 Windows 10/11 自带的，编译产物不含运行时，
+    因此 exe 极小、目标机零依赖。
+
+    Args:
+        dotnet: dotnet.exe 路径；空则从环境变量/PATH 查找。
+
+    Returns:
+        生成的 exe 路径；未找到 SDK 时返回 None。
+    """
+    if not dotnet:
+        found = shutil.which("dotnet")
+        if not found:
+            return None
+        dotnet = found
+
+    if not Path(dotnet).exists():
+        return None
+
+    project = BASE_DIR / "dotnet_shell" / "AMZScout.csproj"
+    if not project.exists():
+        return None
+
+    out_dir = SHELL_DIR
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    print(f"编译 .NET 瘦壳（net48）…")
+    env = dict(os.environ)
+    env["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1"
+    env["DOTNET_NOLOGO"] = "1"
+    result = subprocess.run(
+        [dotnet, "publish", str(project), "-c", "Release", "-o", str(out_dir)],
+        capture_output=True, text=True, env=env, timeout=1800,
+    )
+    if result.returncode != 0:
+        errs = [
+            line for line in ((result.stdout or "") + (result.stderr or "")).splitlines()
+            if "error" in line.lower()
+        ]
+        for line in errs[:8]:
+            print("  ", line[:180])
+        return None
+
+    exe = out_dir / "AMZScout.exe"
+    if exe.exists():
+        print(f"[完成] .NET 瘦壳 {exe.name}（{exe.stat().st_size // 1024} KB）")
+        return exe
+    return None
+
+
 def build_shell(args: argparse.Namespace) -> None:
     """打包【瘦壳】发行版：只有面板 + 下载器。
 
@@ -145,6 +197,21 @@ def build(args: argparse.Namespace) -> None:
         make_backend_package()
         return
     if args.shell:
+        # 优先 .NET 瘦壳（几十 KB）；没有 SDK 时退回 PyInstaller 版
+        dotnet = os.environ.get("DOTNET_PATH", "")
+        if not dotnet:
+            for cand in (
+                "C:/Program Files/dotnet/dotnet.exe",
+                "C:/Program Files (x86)/dotnet/dotnet.exe",
+            ):
+                if Path(cand).exists():
+                    dotnet = cand
+                    break
+        if dotnet:
+            exe = build_dotnet_shell(dotnet)
+            if exe:
+                return
+            print("[警告] .NET 编译失败，回退到 PyInstaller 方案")
         build_shell(args)
         return
     if args.bundle_browser_only:

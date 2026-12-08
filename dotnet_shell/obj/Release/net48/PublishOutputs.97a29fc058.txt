@@ -1,0 +1,2 @@
+D:\WorkBuddy\选品\amz_scout\dist_shell\AMZScout.exe
+D:\WorkBuddy\选品\amz_scout\dist_shell\AMZScout.exe.config

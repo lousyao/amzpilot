@@ -2,7 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
-using System.Text.Json;
+using System.Text;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 namespace AMZScout
@@ -113,8 +114,7 @@ namespace AMZScout
                 if (File.Exists(ConfigPath))
                 {
                     var json = File.ReadAllText(ConfigPath);
-                    var node = JsonNodeHelper.ParseObject(json);
-                    return node;
+                    return JsonNodeHelper.ParseObject(json);
                 }
             }
             catch { }
@@ -164,7 +164,7 @@ namespace AMZScout
                 Directory.CreateDirectory(Runtime.DataDir);
                 File.WriteAllText(
                     ConfigPath,
-                    JsonSerializer.Serialize(cfg, new JsonSerializerOptions { WriteIndented = true }),
+                    JsonNodeHelper.Serialize(cfg),
                     new System.Text.UTF8Encoding(false));
             }
             catch (Exception ex)
@@ -226,34 +226,117 @@ namespace AMZScout
             var result = new Dictionary<string, object>();
             try
             {
-                using (var doc = JsonDocument.Parse(json))
+                var serializer = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+                var parsed = serializer.Deserialize<Dictionary<string, object>>(json);
+                if (parsed == null) return result;
+                foreach (var kv in parsed)
                 {
-                    foreach (var prop in doc.RootElement.EnumerateObject())
+                    if (kv.Value is Dictionary<string, object> sub)
                     {
-                        if (prop.Value.ValueKind == JsonValueKind.Object)
-                        {
-                            var sub = new Dictionary<string, object>();
-                            foreach (var p2 in prop.Value.EnumerateObject())
-                            {
-                                sub[p2.Name] = p2.Value.ValueKind == JsonValueKind.String
-                                    ? p2.Value.GetString()
-                                    : p2.Value.ToString();
-                            }
-                            result[prop.Name] = sub;
-                        }
-                        else if (prop.Value.ValueKind == JsonValueKind.String)
-                        {
-                            result[prop.Name] = prop.Value.GetString();
-                        }
-                        else
-                        {
-                            result[prop.Name] = prop.Value.ToString();
-                        }
+                        var flat = new Dictionary<string, object>();
+                        foreach (var kv2 in sub) flat[kv2.Key] = kv2.Value;
+                        result[kv.Key] = flat;
+                    }
+                    else
+                    {
+                        result[kv.Key] = kv.Value;
                     }
                 }
             }
             catch { }
             return result;
+        }
+
+        /// <summary>取子段（不存在返回空字典）。</summary>
+        public static Dictionary<string, object> GetSection(
+            Dictionary<string, object> section, string key)
+        {
+            if (section != null && section.TryGetValue(key, out var v)
+                && v is Dictionary<string, object> sub)
+            {
+                return sub;
+            }
+            return new Dictionary<string, object>();
+        }
+
+        public static string GetString(Dictionary<string, object> section, string key)
+        {
+            if (section != null && section.TryGetValue(key, out var v) && v != null)
+            {
+                return v.ToString();
+            }
+            return null;
+        }
+
+        public static bool GetBool(Dictionary<string, object> section, string key)
+        {
+            var s = GetString(section, key);
+            return s != null && (s == "True" || s == "true" || s == "1");
+        }
+
+        public static int GetInt(Dictionary<string, object> section, string key)
+        {
+            var s = GetString(section, key);
+            return int.TryParse(s, out var v) ? v : 0;
+        }
+
+        /// <summary>序列化为 JSON（手写，避免额外依赖）。</summary>
+        public static string Serialize(Dictionary<string, object> data)
+        {
+            var sb = new StringBuilder();
+            sb.Append("{\n");
+            var first = true;
+            foreach (var kv in data)
+            {
+                if (!first) sb.Append(",\n");
+                first = false;
+                sb.Append("  ").Append(Quote(kv.Key)).Append(": ");
+                if (kv.Value is Dictionary<string, object> sub)
+                {
+                    sb.Append("{\n");
+                    var f2 = true;
+                    foreach (var kv2 in sub)
+                    {
+                        if (!f2) sb.Append(",\n");
+                        f2 = false;
+                        sb.Append("    ").Append(Quote(kv2.Key)).Append(": ")
+                          .Append(kv2.Value is string ? Quote((string)kv2.Value) : kv2.Value?.ToString() ?? "null");
+                    }
+                    sb.Append("\n  }");
+                }
+                else if (kv.Value is string)
+                {
+                    sb.Append(Quote((string)kv.Value));
+                }
+                else
+                {
+                    sb.Append(kv.Value?.ToString() ?? "null");
+                }
+            }
+            sb.Append("\n}");
+            return sb.ToString();
+        }
+
+        private static string Quote(string s)
+        {
+            if (s == null) return "null";
+            var sb = new StringBuilder("\"");
+            foreach (var ch in s)
+            {
+                switch (ch)
+                {
+                    case '"': sb.Append("\\\""); break;
+                    case '\\': sb.Append("\\\\"); break;
+                    case '\n': sb.Append("\\n"); break;
+                    case '\r': sb.Append("\\r"); break;
+                    case '\t': sb.Append("\\t"); break;
+                    default:
+                        if (ch < 0x20) sb.Append("\\u").Append(((int)ch).ToString("x4"));
+                        else sb.Append(ch);
+                        break;
+                }
+            }
+            return sb.Append("\"").ToString();
         }
     }
 }

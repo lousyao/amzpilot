@@ -7,7 +7,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text;
-using System.Text.Json;
+using System.Web.Script.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -181,7 +181,8 @@ namespace AMZScout
                     }
                 }
             }
-            File.Move(tmp, dest, true);
+            if (File.Exists(dest)) File.Delete(dest);
+            File.Move(tmp, dest);
         }
 
         /// <summary>解压 zip，自动剥掉最外层目录。</summary>
@@ -273,21 +274,16 @@ namespace AMZScout
                         .GetAwaiter().GetResult();
                     if (!resp.IsSuccessStatusCode) return (false, null, "后端未启动");
 
-                    using (var doc = JsonDocument.Parse(resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()))
-                    {
-                        var data = doc.RootElement.GetProperty("data");
-                        bool running = data.TryGetProperty("running", out var r) && r.GetBoolean();
-                        string error = data.TryGetProperty("last_error", out var e) && e.ValueKind == JsonValueKind.String
-                            ? e.GetString() : null;
-                        string detail = "";
-                        if (data.TryGetProperty("guard", out var guard))
-                        {
-                            var used = guard.TryGetProperty("daily_used", out var u) ? u.GetInt32() : 0;
-                            var budget = guard.TryGetProperty("daily_budget", out var b) ? b.GetInt32() : 0;
-                            detail = $"今日配额 {used}/{budget}";
-                        }
-                        return (running, error, detail);
-                    }
+                    var json = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                    var root = JsonNodeHelper.ParseObject(json);
+                    var data = JsonNodeHelper.GetSection(root, "data");
+                    bool running = JsonNodeHelper.GetBool(data, "running");
+                    string error = JsonNodeHelper.GetString(data, "last_error");
+                    var guard = JsonNodeHelper.GetSection(data, "guard");
+                    int used = JsonNodeHelper.GetInt(guard, "daily_used");
+                    int budget = JsonNodeHelper.GetInt(guard, "daily_budget");
+                    string detail = budget > 0 ? $"今日配额 {used}/{budget}" : "";
+                    return (running, error, detail);
                 }
             }
             catch
@@ -309,13 +305,8 @@ namespace AMZScout
                 request.Headers.TryAddWithoutValidation("Accept", "application/vnd.github+json");
                 var resp = await Http.SendAsync(request);
                 if (!resp.IsSuccessStatusCode) return null;
-                using (var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync()))
-                {
-                    if (doc.RootElement.TryGetProperty("tag_name", out var tag))
-                    {
-                        return tag.GetString()?.TrimStart('v', 'V');
-                    }
-                }
+                var root = JsonNodeHelper.ParseObject(await resp.Content.ReadAsStringAsync());
+                return JsonNodeHelper.GetString(root, "tag_name")?.TrimStart('v', 'V');
             }
             catch { }
             return null;

@@ -6,32 +6,45 @@
       与用户参考的 Windows-MoviePilot 面板一致：双击即出控制台窗口。
     -->
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <!--
+      net48 = .NET Framework 4.8。
+      选它而不是 net8.0 的原因：.NET Framework 4.8 是 Windows 10/11 自带的，
+      编译出的 exe 不含运行时 —— 只有几百 KB（net8 self-contained 要 59MB）。
+      目标机零依赖，与便携式发行理念一致。
+      ReferenceAssemblies 包让没有装 VS 的机器也能编译 net48。
+    -->
+    <TargetFramework>net48</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>disable</Nullable>
-    <ImplicitUsings>enable</ImplicitUsings>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
     <AssemblyName>AMZScout</AssemblyName>
     <RootNamespace>AMZScout</RootNamespace>
     <ApplicationHighDpiMode>SystemAware</ApplicationHighDpiMode>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
-    <!--
-      SelfContained：exe 自带 .NET 运行时，目标机无需安装任何东西
-      （与「便携版」理念一致：解压即用）。
-      EnableCompressionInSingleFile 需要 self-contained 才支持。
-    -->
-    <PublishSingleFile>true</PublishSingleFile>
-    <SelfContained>true</SelfContained>
-    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
-    <InvariantGlobalization>false</InvariantGlobalization>
-    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <!-- net48 不需要单文件打包与运行时自包含 -->
     <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <Deterministic>true</Deterministic>
   </PropertyGroup>
 
   <ItemGroup>
-    <EmbeddedResource Update="Resources\app.ico">
-      <Generator>None</Generator>
-    </EmbeddedResource>
+    <!-- 没有装 Visual Studio 的机器也能编译 net48 -->
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- .NET Framework 4.8 不在默认引用集里，需显式声明 -->
+    <Reference Include="System.Net.Http" />
+    <Reference Include="System.Web.Extensions" />
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
   </ItemGroup>
 
 </Project>
