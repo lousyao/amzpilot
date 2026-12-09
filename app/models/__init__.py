@@ -87,6 +87,8 @@ class Product(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     asin: Mapped[str] = mapped_column(String(16), unique=True, index=True)
+    # 站点（市场）：us / uk / de ...，第一个适配的是美国站
+    site: Mapped[str] = mapped_column(String(8), default="us", index=True)
     title: Mapped[str] = mapped_column(Text, default="")
     brand: Mapped[str] = mapped_column(String(128), default="")
     image_url: Mapped[str] = mapped_column(Text, default="")
@@ -152,6 +154,47 @@ class Product(Base):
     )
 
 
+class ProductCategory(Base):
+    """商品 ↔ 亚马逊类目节点的关系表（一个 ASIN 可属多个类目）。
+
+    🔴 为什么必须单独建表：
+       ``products.category_id`` 只能存「最后一次采集落在哪个类目」——
+       同一个 ASIN 同时出现在父类目和子类目榜单里时，后写的会覆盖先写的，
+       浏览页就会出现「点 A 类目看到 B 类目的商品」「点子类目 0 条、
+       点父类目一堆」的错分类现象。
+       关系表以 ASIN 为业务主键，保留每一次采集命中的节点，互不覆盖。
+
+    🔴 为什么同时写祖先节点（``is_direct=0``）：
+       亚马逊类目树只采到部分层级（如 Picnic Baskets 这类深层节点还没进树），
+       只记最末节点会让父类目/顶层类目查不到商品。
+       写入时把祖先链一起落库，任意层级查询都是「node_id 等值」，不用猜。
+    """
+
+    __tablename__ = "product_categories"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    asin: Mapped[str] = mapped_column(String(16), index=True)
+    site: Mapped[str] = mapped_column(String(8), default="us", index=True)
+    # 亚马逊 node id（顶层节点就是 slug，如 lawn-garden）
+    node_id: Mapped[str] = mapped_column(String(64), index=True)
+    # 兼容旧字段：slug-nodeid（如 lawn-garden-361425011）
+    category_id: Mapped[str] = mapped_column(String(128), default="", index=True)
+    category_name: Mapped[str] = mapped_column(String(255), default="")
+    slug: Mapped[str] = mapped_column(String(128), default="")
+    level: Mapped[int] = mapped_column(Integer, default=0)
+    # 1 = 本次采集命中的真实节点；0 = 祖先链上的汇总节点
+    is_direct: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    rank: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    hit_count: Mapped[int] = mapped_column(Integer, default=1)
+    first_seen: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+    last_seen: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, index=True)
+
+    __table_args__ = (
+        UniqueConstraint("asin", "node_id", "site", name="uq_product_category"),
+        Index("ix_product_category_node", "node_id", "site"),
+    )
+
+
 class Snapshot(Base):
     """抓取快照：某 ASIN 在某次抓取时的状态。
 
@@ -175,6 +218,9 @@ class Snapshot(Base):
         Integer, ForeignKey("products.id", ondelete="CASCADE"), nullable=True, index=True
     )
     run_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)
+    # 该次快照命中的亚马逊类目节点（纯 node id，用于按类目算历史）
+    category_node: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
+    site: Mapped[str] = mapped_column(String(8), default="us", index=True)
     # 数据来源：ranking / browser / manual
     source: Mapped[str] = mapped_column(String(32), default="ranking", index=True)
     rank: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)

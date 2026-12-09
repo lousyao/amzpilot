@@ -32,16 +32,23 @@ def list_rankings(
 
     stmt = select(Product)
     if category_id:
-        # 🔴 类目菜单选中的是树节点 ID（如 361425011），商品存的是
-        #    slug-nodeid（如 lawn-garden-361425011），且父类目要包含子类目商品。
-        #    这里换算成可匹配的 category_id 列表，而不是简单等值比较。
-        from app.services import category_tree as tree_service
+        # 🔴 一律按关系表 product_categories 过滤：一个 ASIN 可属多个类目，
+        #    products.category_id 只是「最后一次采集」的展示字段，会互相覆盖。
+        from app.services import catalog
 
-        ids = tree_service.match_category_ids(db, category_id)
-        if ids:
-            stmt = stmt.where(Product.category_id.in_(ids))
+        asins = catalog.asins_in_node(db, category_id)
+        if asins:
+            stmt = stmt.where(Product.asin.in_(asins))
         else:
-            stmt = stmt.where(Product.category_id == category_id)
+            # 兼容尚未迁移/关系表为空的老库
+            from app.services import category_tree as tree_service
+
+            ids = tree_service.match_category_ids(db, category_id)
+            stmt = (
+                stmt.where(Product.category_id.in_(ids))
+                if ids
+                else stmt.where(Product.category_id == category_id)
+            )
     stmt = (
         stmt.order_by(Product.last_seen.desc(), Product.rank.asc().nullslast())
         .offset(offset)
@@ -64,6 +71,11 @@ def get_ranking(asin: str, db: Session = Depends(get_db)) -> ProductOut:
     if product is None:
         raise HTTPException(status_code=404, detail=f"未找到 ASIN {asin}")
     item = scout.enrich_with_history(db, [scout.product_to_dict(product)])[0]
+    # 🔴 一个 ASIN 可同时属于多个类目（父类目 + 子类目），详情里列全，
+    #    方便核对「这台商品到底挂在哪个 node 上」。
+    from app.services import catalog
+
+    item["categories"] = catalog.categories_for_asin(db, asin)
     return ProductOut(**item)
 
 

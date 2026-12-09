@@ -291,17 +291,40 @@ def collect_from_browser(
 
     from app.core.config import config
 
-    cats = config.get("categories", default=[]) or []
+    import re
+
+    # 🔴 目录归属必须来自页面 URL 的 zgbs/new-releases 结构：
+    #    /zgbs/<slug>/<node>  或  /gp/new-releases/<slug>/<node>
+    #    只按配置类目 URL 匹配，会把「顺路浏览」的商品归到错误的配置类目。
     cat_id = ""
     cat_name = payload.get("categoryName") or ""
-    for c in cats:
-        if c.get("url") and c["url"].rstrip("/") == final_url.rstrip("/"):
-            cat_id = c["id"]
-            cat_name = c.get("name") or cat_name
-            break
-    if not cat_id:
-        cat_id = "browser-browse"
-        cat_name = cat_name or "浏览采集"
+    slug, node = "", ""
+    m = re.search(r"/(?:zgbs|new-releases)/([a-z0-9-]+)/(\d+)", final_url, re.I)
+    if m:
+        slug, node = m.group(1), m.group(2)
+        cat_id = f"{slug}-{node}"
+    else:
+        m2 = re.search(r"/(?:zgbs|new-releases)/([a-z0-9-]+)", final_url, re.I)
+        if m2:
+            slug = m2.group(1)
+            cat_id = slug
+
+    cats = config.get("categories", default=[]) or []
+    if cat_id:
+        for c in cats:
+            if c.get("id") == cat_id:
+                cat_name = c.get("name") or cat_name
+                break
+    else:
+        # URL 里没有类目信息（如搜索页），才退回配置匹配
+        for c in cats:
+            if c.get("url") and c["url"].rstrip("/") == final_url.rstrip("/"):
+                cat_id = c["id"]
+                cat_name = c.get("name") or cat_name
+                break
+        if not cat_id:
+            cat_id = "browser-browse"
+            cat_name = cat_name or "浏览采集"
 
     result = ScrapeResult(
         category_id=cat_id,

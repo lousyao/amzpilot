@@ -199,7 +199,17 @@ def match_category_ids(db: Session, node_id: str) -> List[str]:
 
 
 def product_counts(db: Session) -> Dict[str, int]:
-    """每个类目节点下的商品数（含子类目累加）。"""
+    """每个类目节点下的商品数（含子类目累加）。
+
+    🔴 优先用 ``product_categories`` 关系表：写入时已把祖先链一起落库，
+       按节点计数天然含子树，且不会因为「商品最后一次落在哪个类目」而错位。
+    """
+    from app.services import catalog as catalog_service
+
+    counts = catalog_service.category_counts(db)
+    if counts:
+        return counts
+
     rows = list(db.execute(select(CategoryTreeNode)).scalars())
     parent_of = {row.node_id: row.parent_id for row in rows}
     distinct = [

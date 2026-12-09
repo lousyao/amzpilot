@@ -15,6 +15,7 @@ from app.collectors.newreleases import NewReleasesCollector, ScrapeResult
 from app.core.antiban import BudgetExceeded, CaptchaDetected, guard
 from app.core.config import config
 from app.models import Category, Product, Run, Selection, Snapshot
+from app.services import catalog
 
 
 # ---------------------------------------------------------------- 类目
@@ -80,11 +81,21 @@ def persist_scrape(
     for item in result.items:
         product = existing.get(item.asin)
         if product is None:
-            product = Product(asin=item.asin, status="new")
+            product = Product(asin=item.asin, status="new", site="us")
             session.add(product)
             created += 1
         else:
             updated += 1
+
+        # 🔴 类目归属写关系表（以 ASIN 为业务主键，含祖先链）。
+        #    products.category_id 只留作「最近一次采集」的展示字段，不再用于筛选。
+        catalog.link_product(
+            session,
+            asin=item.asin,
+            category_id=result.category_id,
+            category_name=result.category_name or "",
+            rank=item.rank,
+        )
 
         product.title = item.title or product.title
         product.brand = item.brand or product.brand
@@ -120,6 +131,8 @@ def persist_scrape(
                     Snapshot(
                         asin=item.asin,
                         category_id=result.category_id,
+                        category_node=catalog.parse_category(result.category_id)[0],
+                        site="us",
                         run_id=run_id,
                         rank=item.rank,
                         price=item.price,
@@ -159,7 +172,12 @@ def select_products(
 
     stmt = select(Product)
     if category_id:
-        stmt = stmt.where(Product.category_id == category_id)
+        # 🔴 走商品-类目关系表（含祖先汇总行），不再用会被覆盖的 category_id
+        asins = catalog.asins_in_node(session, category_id)
+        if asins:
+            stmt = stmt.where(Product.asin.in_(asins))
+        else:
+            stmt = stmt.where(Product.category_id == category_id)
     products = list(session.execute(stmt).scalars())
     products.sort(key=lambda p: (p.rank if p.rank is not None else 10**6))
 

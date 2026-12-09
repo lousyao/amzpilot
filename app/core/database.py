@@ -60,6 +60,27 @@ def init_db() -> None:
 
     Base.metadata.create_all(bind=engine)
     _migrate_missing_columns()
+    _backfill_product_categories()
+
+
+def _backfill_product_categories() -> None:
+    """把历史商品的类目归属迁进 ``product_categories``（幂等）。
+
+    🔴 老库只有 ``products.category_id``（最后一次采集的类目），
+       重建关系表后必须回填，否则浏览页按关系表过滤会一条都查不到。
+    """
+    import logging
+
+    logger = logging.getLogger("amzpilot")
+    try:
+        from app.services import catalog
+
+        with session_scope() as session:
+            moved = catalog.backfill(session)
+        if moved:
+            logger.info("[db] 类目关系回填 %d 个商品", moved)
+    except Exception as exc:  # noqa: BLE001 - 回填失败不能阻止启动
+        logger.warning("[db] 类目关系回填失败：%s", exc)
 
 
 def _migrate_missing_columns() -> None:

@@ -72,6 +72,8 @@ class ProductOut(BaseModel):
     daily_growth: Optional[float] = None
     review_delta: int = 0
     appearances: int = 0
+    # 该 ASIN 命中的类目节点（含父级路径），来自 product_categories
+    categories: List[Dict[str, Any]] = []
     stock_delta: int = 0
     # 优选结果字段
     score: Optional[float] = None
@@ -85,6 +87,16 @@ class ProductOut(BaseModel):
     purchase_cost: Optional[float] = None
     freight_cost: Optional[float] = None
     fba_estimate: Optional[Dict[str, Any]] = None
+
+
+class ProcurementMatchRequest(BaseModel):
+    """采购价匹配请求。"""
+
+    candidates: List[Dict[str, Any]] = Field(default_factory=list, description="采购价候选列表")
+    target_specs: Dict[str, str] = Field(default_factory=dict, description="目标商品规格")
+    require_specs: List[str] = Field(default_factory=list, description="必须一致的规格键")
+    max_price: Optional[float] = Field(None, description="采购价上限")
+    max_moq: Optional[int] = Field(None, description="最大起订量")
 
 
 class FbaEstimateRequest(BaseModel):

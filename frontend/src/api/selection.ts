@@ -52,6 +52,15 @@ export interface ProductItem {
   trend?: string | null
   trend_points?: Array<Record<string, any>> | null
   gross_margin?: number | null
+  // 该 ASIN 命中的类目节点（详情接口返回，来自 product_categories 关系表）
+  categories?: Array<{
+    node_id: string
+    category_id: string
+    name: string
+    path_names: string[]
+    hit_count: number
+    last_seen?: string | null
+  }>
 }
 
 /** 榜单列表。 */

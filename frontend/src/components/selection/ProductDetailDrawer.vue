@@ -6,7 +6,7 @@
  *    K 线数据来自数据库快照序列（snapshots），不是实时抓亚马逊页面 ——
  *    和卖家精灵/Keepa 的思路一致：曲线看的是历史价格与排名变化。
  */
-import { fetchTrend, type ProductItem } from '@/api/selection'
+import { fetchProduct, fetchTrend, type ProductItem } from '@/api/selection'
 
 const props = defineProps<{
   modelValue: boolean
@@ -23,6 +23,8 @@ const open = computed({
 const trend = ref<Record<string, any> | null>(null)
 const loading = ref(false)
 const metric = ref<'price' | 'rank'>('price')
+// 该 ASIN 命中的类目节点（关系表口径，可能多个）
+const cats = ref<ProductItem['categories']>([])
 
 interface SeriesPoint {
   x: number
@@ -127,6 +129,7 @@ async function load() {
   const asin = props.product?.asin
   if (!asin) return
   loading.value = true
+  cats.value = []
   try {
     trend.value = await fetchTrend(asin, 60)
     // 价格曲线优先；价格全空（只有榜单排名）时自动切到排名
@@ -135,9 +138,14 @@ async function load() {
   } catch (error) {
     console.error('[detail] 加载历史失败', error)
     trend.value = null
-  } finally {
-    loading.value = false
   }
+  try {
+    const detail = await fetchProduct(asin)
+    cats.value = detail?.categories || []
+  } catch (error) {
+    console.warn('[detail] 加载类目归属失败', error)
+  }
+  loading.value = false
 }
 
 watch(
@@ -211,6 +219,23 @@ function openOnAmazon() {
         <div class="fact"><span>上架</span><strong>{{ product.date_first_available || product.street_date || '—' }}</strong></div>
         <div class="fact"><span>类目</span><strong>{{ product.category_name || '—' }}</strong></div>
         <div class="fact"><span>首次入库</span><strong>{{ (product.first_seen || '').slice(0, 10) || '—' }}</strong></div>
+      </div>
+
+      <!-- 类目归属（关系表口径，一个商品可能命中多个 node） -->
+      <div v-if="cats.length" class="detail__cats">
+        <div class="text-caption text-medium-emphasis mb-1">所属类目（{{ cats.length }}）</div>
+        <div class="d-flex flex-wrap ga-1">
+          <VChip
+            v-for="c in cats"
+            :key="c.node_id"
+            size="x-small"
+            variant="tonal"
+            color="primary"
+            :title="`node ${c.node_id} · 命中 ${c.hit_count} 次`"
+          >
+            {{ c.path_names?.length ? c.path_names.join(' › ') : c.name }}
+          </VChip>
+        </div>
       </div>
 
       <!-- K 线 -->
@@ -319,6 +344,10 @@ function openOnAmazon() {
   line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+
+.detail__cats {
+  margin-block: 4px 10px;
 }
 
 .detail__facts {
