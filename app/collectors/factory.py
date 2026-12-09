@@ -170,6 +170,10 @@ class UnifiedCollector:
             if not payload:
                 raise RuntimeError(f"页面未就绪：{url}")
             if not payload.get("ok"):
+                if payload.get("reason") == "no-cards":
+                    from app.core.antiban import EmptyRanking
+
+                    raise EmptyRanking(f"该类目暂无 New Releases 榜单：{url}")
                 raise RuntimeError(
                     f"页面未渲染出榜单商品（reason={payload.get('reason')}）：{url}"
                 )
@@ -233,6 +237,17 @@ class UnifiedCollector:
             until = guard.trigger_cooldown("无头模式检测到验证码/机器人校验")
             raise CaptchaDetected(
                 f"检测到验证码/机器人校验，已熔断冷却至 {until:%Y-%m-%d %H:%M}"
+            )
+        if not payload.get("ok"):
+            # 亚马逊此类目没有 New Releases 榜单（页面返回空列表），不是抓取失败
+            if payload.get("reason") == "no-cards":
+                from app.core.antiban import EmptyRanking
+
+                raise EmptyRanking(
+                    f"该类目暂无 New Releases 榜单：{category.get('url', '')}"
+                )
+            raise RuntimeError(
+                f"页面未渲染出榜单商品（reason={payload.get('reason')}）：{category.get('url', '')}"
             )
 
         items = [

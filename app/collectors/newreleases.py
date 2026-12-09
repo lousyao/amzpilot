@@ -16,7 +16,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional
 
 from app.collectors.cdp import ChromeClient, TabHandle
-from app.core.antiban import AntiBotGuard, CaptchaDetected, guard
+from app.core.antiban import AntiBotGuard, CaptchaDetected, EmptyRanking, guard
 
 # 抽取脚本：在榜单容器内遍历卡片，逐字段解析。
 EXTRACT_JS = r"""(()=>{
@@ -580,6 +580,11 @@ class NewReleasesCollector:
                     f"检测到验证码/机器人校验，已熔断冷却至 {until:%Y-%m-%d %H:%M}"
                 )
             if not payload.get("ok"):
+                # 亚马逊明确返回「Sorry, there are no hot new releases available」
+                # 这类空榜单，不是抓取失败：标注为 EmptyRanking 让调度器排到队尾，
+                # 不要当失败反复重试占名额。
+                if payload.get("reason") == "no-cards":
+                    raise EmptyRanking(f"该类目暂无 New Releases 榜单：{url}")
                 raise RuntimeError(
                     f"页面未渲染出榜单商品（reason={payload.get('reason')}）：{url}"
                 )

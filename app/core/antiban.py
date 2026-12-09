@@ -30,6 +30,10 @@ class CaptchaDetected(RuntimeError):
     """检测到验证码/机器人校验 —— 触发熔断。"""
 
 
+class EmptyRanking(RuntimeError):
+    """该类目在亚马逊侧没有 New Releases 榜单（页面返回空列表），不是抓取失败。"""
+
+
 class BudgetExceeded(RuntimeError):
     """超出请求预算 —— 本轮任务终止。"""
 

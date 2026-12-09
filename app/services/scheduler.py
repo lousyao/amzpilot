@@ -18,7 +18,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from app.collectors.factory import UnifiedCollector
-from app.core.antiban import BudgetExceeded, CaptchaDetected, guard
+from app.core.antiban import BudgetExceeded, CaptchaDetected, EmptyRanking, guard
 from app.core.config import config
 from app.core.database import session_scope
 from app.core.shutdown import is_stopping
@@ -153,7 +153,7 @@ class SchedulerService:
             "[scheduler] 开始采集（%s），本轮 %d 个类目：%s",
             trigger,
             len(cats),
-            "、".join(c.get("name", c["id"]) for c in cats) or "（空）",
+            "、".join(f"{c.get('name', c['id'])}#{c.get('node_id') or c['id']}" for c in cats) or "（空）",
         )
 
         try:
@@ -174,21 +174,34 @@ class SchedulerService:
                     if idx > 0:
                         guard.sleep_between_categories()
 
+                    # 显示名带父级路径：不同大类下同名子类目（Accessories）不再混淆
+                    label = cat.get("name", cat["id"])
+                    try:
+                        from app.services import catalog
+
+                        with session_scope() as session:
+                            path = catalog.node_path(session, cat.get("node_id") or cat["id"])
+                        names = [p.get("name") for p in reversed(path) if p.get("name")]
+                        if names:
+                            label = " › ".join(names)
+                    except Exception:  # noqa: BLE001
+                        pass
+
                     need = guard.check_category_gap(cat["id"])
                     if need is not None:
                         stats["notes"].append(
-                            f"{cat.get('name', cat['id'])} 间隔不足，跳过（还需 {need // 60} 分钟）"
+                            f"{label} 间隔不足，跳过（还需 {need // 60} 分钟）"
                         )
                         logger.info(
                             "[scheduler] 跳过 %s：距上次采集不足间隔（还需 %d 分钟）",
-                            cat.get("name", cat["id"]),
+                            label,
                             need // 60,
                         )
                         continue
 
                     logger.info(
                         "[scheduler] 抓取 %s（%s）",
-                        cat.get("name", cat["id"]),
+                        label,
                         cat.get("url", ""),
                     )
                     try:
@@ -214,11 +227,26 @@ class SchedulerService:
                         stats["notes"].append(str(exc))
                         message = str(exc)
                         break
+                    except EmptyRanking as exc:
+                        # 亚马逊该节点没有 New Releases 榜单：算「采过了」排到队尾，
+                        # 不计入成功，也不当失败一直重试。
+                        stats.setdefault("empty", []).append(str(exc))
+                        logger.info("[scheduler] %s 跳过：该类目在亚马逊侧无 New Releases 榜单", label)
+                        try:
+                            from app.services import category_tree as tree_service
+
+                            with session_scope() as session:
+                                tree_service.mark_collected(
+                                    session, cat.get("node_id") or cat["id"], success=True
+                                )
+                        except Exception:  # noqa: BLE001
+                            pass
+                        continue
                     except Exception as exc:
-                        stats["notes"].append(f"{cat.get('name', cat['id'])} 抓取失败: {exc}")
+                        stats["notes"].append(f"{label} 抓取失败: {exc}")
                         logger.warning(
                             "[scheduler] %s 抓取失败：%s",
-                            cat.get("name", cat["id"]),
+                            label,
                             exc,
                         )
                         # 失败也记「尝试时间」，把这个类目排到队尾，别卡住整条队列
@@ -245,14 +273,14 @@ class SchedulerService:
                     ok_count += 1
                     logger.info(
                         "[scheduler] %s 完成：%d 条（新增 %d / 更新 %d）",
-                        cat.get("name", cat["id"]),
+                        label,
                         result.count,
                         created,
                         updated,
                     )
                     stats.setdefault("results", []).append(
                         {
-                            "category": cat.get("name", cat["id"]),
+                            "category": label,
                             "count": result.count,
                             "created": created,
                             "updated": updated,
@@ -294,10 +322,11 @@ class SchedulerService:
                     self._challenge = {}
 
             logger.info(
-                "[scheduler] 本轮结束：成功 %d/%d 个类目，商品 %d 条%s",
+                "[scheduler] 本轮结束：成功 %d/%d 个类目，商品 %d 条，跳过空榜单 %d 个%s",
                 ok_count,
                 len(cats),
                 items_total,
+                len(stats.get("empty") or []),
                 f"（{message}）" if message else "",
             )
 
