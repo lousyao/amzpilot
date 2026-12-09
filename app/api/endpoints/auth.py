@@ -54,6 +54,20 @@ class UserUpdateRequest(BaseModel):
     settings: Optional[Dict[str, Any]] = None
 
 
+class SelfProfileRequest(BaseModel):
+    """当前用户可修改的资料（不能提权）。"""
+
+    email: Optional[str] = None
+    avatar: Optional[str] = None
+    settings: Optional[Dict[str, Any]] = None
+
+
+class ResetPasswordRequest(BaseModel):
+    """管理员重置密码。"""
+
+    password: str = Field(..., description="新密码")
+
+
 # ---------------------------------------------------------------- 登录
 
 @router.post("/auth/login")
@@ -90,6 +104,20 @@ def me(user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
     """当前登录用户信息。"""
     snapshot = user_service.get_by_name(user["name"])
     return snapshot.to_dict() if snapshot else {}
+
+
+@router.put("/auth/me")
+def update_me(
+    payload: SelfProfileRequest,
+    user: Dict[str, Any] = Depends(get_current_user),
+) -> Dict[str, Any]:
+    """更新当前用户资料（仅邮箱/头像/偏好，不含权限）。"""
+    result = user_service.update(
+        user["name"], **payload.model_dump(exclude_none=True)
+    )
+    if not result["ok"]:
+        raise HTTPException(status_code=400, detail=result["message"])
+    return result["data"].to_dict()
 @router.post("/auth/password")
 def update_password(
     payload: ChangePasswordRequest,
@@ -150,6 +178,19 @@ def remove_user(
 ) -> ApiResponse[Dict[str, Any]]:
     """删除用户（仅管理员）。"""
     result = user_service.delete(name)
+    if not result["ok"]:
+        raise HTTPException(status_code=400, detail=result["message"])
+    return ApiResponse(success=True, message=result["message"])
+
+
+@router.post("/users/{name}/password")
+def reset_user_password(
+    name: str,
+    payload: ResetPasswordRequest,
+    _: Dict[str, Any] = Depends(get_current_superuser),
+) -> ApiResponse[Dict[str, Any]]:
+    """管理员重置用户密码（仅管理员）。"""
+    result = user_service.reset_password(name, payload.password)
     if not result["ok"]:
         raise HTTPException(status_code=400, detail=result["message"])
     return ApiResponse(success=True, message=result["message"])

@@ -2,12 +2,13 @@
 /**
  * 我的账户 —— 个人信息与改密码。
  */
-import { changePassword, fetchCurrentUser } from '@/api/selection'
+import { changePassword, fetchCurrentUser, updateCurrentUser } from '@/api/selection'
 import { useAuthStore, useUserStore } from '@/stores'
 
 const authStore = useAuthStore()
 const userStore = useUserStore()
 const profile = ref<Record<string, any>>({})
+const email = ref('')
 
 const oldPassword = ref('')
 const newPassword = ref('')
@@ -19,8 +20,23 @@ const error = ref('')
 async function load() {
   try {
     profile.value = (await fetchCurrentUser()) || {}
+    email.value = profile.value.email || ''
   } catch (error) {
     console.error('[account] 加载失败', error)
+  }
+}
+
+async function saveProfile() {
+  message.value = ''
+  error.value = ''
+  saving.value = true
+  try {
+    profile.value = (await updateCurrentUser({ email: email.value.trim() })) || profile.value
+    message.value = '资料已保存'
+  } catch (e: any) {
+    error.value = e?.message || '保存失败'
+  } finally {
+    saving.value = false
   }
 }
 
@@ -72,10 +88,8 @@ onMounted(async () => {
               <div class="stat-tile__label">用户名</div>
               <div class="stat-tile__value">{{ profile.name || '—' }}</div>
             </div>
-            <div class="stat-tile mb-3">
-              <div class="stat-tile__label">邮箱</div>
-              <div class="stat-tile__value">{{ profile.email || '未设置' }}</div>
-            </div>
+            <VTextField v-model="email" label="邮箱" density="compact" variant="outlined" class="mb-3" />
+            <VBtn color="primary" size="small" :loading="saving" class="mb-3" @click="saveProfile">保存资料</VBtn>
             <div class="stat-tile mb-3">
               <div class="stat-tile__label">角色</div>
               <div class="stat-tile__value">{{ profile.is_superuser ? '管理员' : '普通用户' }}</div>

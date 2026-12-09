@@ -185,6 +185,8 @@ class SystemConfigOut(BaseModel):
     enabled: bool
     reuse_existing_tab: bool
     max_categories_per_run: int
+    # 当前进程实际生效的代理（只读展示，不写回 config）
+    proxy_active: str = ""
 
 
 class SystemConfigUpdate(BaseModel):

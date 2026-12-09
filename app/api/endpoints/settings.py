@@ -35,8 +35,15 @@ def update_rules(payload: RulesUpdate) -> ApiResponse:
 
 @router.get("/system", response_model=SystemConfigOut)
 def get_system_config() -> SystemConfigOut:
-    """读取系统参数。"""
-    return SystemConfigOut(**(config.get("system", default={}) or {}))
+    """读取系统参数（附带当前实际生效的代理）。"""
+    out = SystemConfigOut(**(config.get("system", default={}) or {}))
+    try:
+        from app.core.proxy import current_proxy
+
+        out.proxy_active = current_proxy() or ""
+    except Exception:  # noqa: BLE001
+        out.proxy_active = ""
+    return out
 
 
 @router.put("/system")

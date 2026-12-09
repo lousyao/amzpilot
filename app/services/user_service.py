@@ -204,6 +204,14 @@ class UserService:
             user = session.query(UserModel).filter_by(name=name).first()
             if user is None:
                 return {"ok": False, "message": "用户不存在"}
+            # 🔴 不能把最后一个管理员降级或停用，否则系统再没人能进管理页
+            if user.is_superuser:
+                admins = session.query(UserModel).filter_by(is_superuser=True).count()
+                if admins <= 1:
+                    if fields.get("is_superuser") is False:
+                        return {"ok": False, "message": "不能取消最后一个管理员"}
+                    if fields.get("is_active") is False:
+                        return {"ok": False, "message": "不能停用最后一个管理员"}
             for key in allowed:
                 if key in fields and fields[key] is not None:
                     setattr(user, key, fields[key])
@@ -256,6 +264,27 @@ class UserService:
             user.is_default_password = False
             user.password_changed_at = datetime.now()
         return {"ok": True, "message": "密码已修改"}
+
+    def reset_password(self, name: str, new_password: str) -> Dict[str, Any]:
+        """管理员重置某个用户的密码（不需要原密码）。"""
+        from datetime import datetime
+
+        from app.core.database import session_scope
+        from app.models import User as UserModel
+
+        error = validate_password(new_password)
+        if error:
+            return {"ok": False, "message": error}
+
+        with session_scope() as session:
+            user = session.query(UserModel).filter_by(name=name).first()
+            if user is None:
+                return {"ok": False, "message": "用户不存在"}
+            user.hashed_password = get_password_hash(new_password)
+            # 管理员设置的是临时密码：标记为初始密码，用户后续可自行修改
+            user.is_default_password = True
+            user.password_changed_at = datetime.now()
+        return {"ok": True, "message": f"已重置 {name} 的密码"}
 
     def record_login(self, name: str) -> None:
         """记录最后登录时间。"""

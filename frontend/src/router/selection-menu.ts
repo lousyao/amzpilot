@@ -100,10 +100,10 @@ export function getNavMenus(): NavMenu[] {
       admin: true,
     },
     {
-      title: '系统参数',
+      title: '设置',
       icon: 'mdi-cog-outline',
       iconColor: 'secondary',
-      to: '/system',
+      to: '/settings',
       header: '系统',
       admin: true,
     },

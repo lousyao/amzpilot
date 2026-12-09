@@ -3,7 +3,7 @@
  *
  * 与后端 FastAPI 端点一一对应（app/api/endpoints/*.py）。
  */
-import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from './amzpilot'
+import { apiDelete, apiGet, apiPatch, apiPost, apiPut, getToken } from './amzpilot'
 
 // ---------------------------------------------------------------- 商品 / 榜单
 
@@ -455,12 +455,92 @@ export function fetchUsers(): Promise<any[]> {
   return apiGet('/users')
 }
 
+/** 新增用户。 */
+export function createUser(payload: {
+  name: string
+  password: string
+  email?: string
+  is_superuser?: boolean
+}): Promise<any> {
+  return apiPost('/users', payload)
+}
+
+/** 编辑用户资料。 */
+export function updateUser(
+  name: string,
+  payload: {
+    email?: string
+    is_active?: boolean
+    is_superuser?: boolean
+    avatar?: string
+    permissions?: Record<string, any>
+    settings?: Record<string, any>
+  },
+): Promise<any> {
+  return apiPut(`/users/${encodeURIComponent(name)}`, payload)
+}
+
+/** 删除用户。 */
+export function deleteUser(name: string): Promise<any> {
+  return apiDelete(`/users/${encodeURIComponent(name)}`)
+}
+
+/** 管理员重置用户密码。 */
+export function resetUserPassword(name: string, password: string): Promise<any> {
+  return apiPost(`/users/${encodeURIComponent(name)}/password`, { password })
+}
+
+/** 更新当前用户资料（邮箱/头像/偏好）。 */
+export function updateCurrentUser(payload: {
+  email?: string
+  avatar?: string
+  settings?: Record<string, any>
+}): Promise<any> {
+  return apiPut('/auth/me', payload)
+}
+
 /** 修改密码。 */
 export function changePassword(oldPassword: string, newPassword: string): Promise<any> {
-  return apiPost('/auth/change-password', {
+  return apiPost('/auth/password', {
     old_password: oldPassword,
     new_password: newPassword,
   })
+}
+
+/** 备份列表。 */
+export function fetchBackups(): Promise<any[]> {
+  return apiGet('/backups')
+}
+
+/** 备份统计。 */
+export function fetchBackupStatus(): Promise<any> {
+  return apiGet('/backups/status')
+}
+
+/** 立即创建备份。 */
+export function createBackup(): Promise<any> {
+  return apiPost('/backups', {})
+}
+
+/** 删除备份。 */
+export function deleteBackup(name: string): Promise<any> {
+  return apiDelete(`/backups/${encodeURIComponent(name)}`)
+}
+
+/** 下载备份（需要 Bearer Token，不能直接用 window.open）。 */
+export async function downloadBackup(name: string): Promise<void> {
+  const token = getToken()
+  const res = await fetch(`/api/v1/backups/${encodeURIComponent(name)}/download`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  })
+  if (!res.ok) throw new Error('下载失败')
+  const blob = await res.blob()
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name
+  a.click()
+  URL.revokeObjectURL(url)
 }
 
 /** 日志历史。 */

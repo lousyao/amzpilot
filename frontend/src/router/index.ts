@@ -80,9 +80,13 @@ const router = createRouter({
           meta: { requiresAuth: true },
         },
         {
-          path: '/system',
-          component: () => import('../pages/system.vue'),
+          path: '/settings',
+          component: () => import('../pages/settings.vue'),
           meta: { requiresAuth: true },
+        },
+        {
+          path: '/system',
+          redirect: '/settings?tab=system',
         },
         {
           path: '/runs',

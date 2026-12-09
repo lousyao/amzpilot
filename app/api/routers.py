@@ -12,6 +12,7 @@ from fastapi import APIRouter
 
 from app.api.endpoints import (
     auth,
+    backups,
     browser,
     categories,
     fba,
@@ -41,6 +42,7 @@ ROUTER_SPECS: list[RouterSpec] = [
     RouterSpec(products.router, "", ["products"]),
     RouterSpec(fba.router, "", ["fba"]),
     RouterSpec(settings.router, "", ["settings"]),
+    RouterSpec(backups.router, "", ["backups"]),
     RouterSpec(runtime.router, "", ["runtime"]),
     RouterSpec(watchlist.router, "", ["watchlist"]),
     RouterSpec(browser.router, "", ["browser"]),
