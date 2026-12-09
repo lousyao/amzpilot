@@ -387,8 +387,12 @@ export function changePassword(oldPassword: string, newPassword: string): Promis
 }
 
 /** 日志历史。 */
-export function fetchLogs(limit = 200): Promise<any[]> {
-  return apiGet('/logging/recent', { limit })
+export async function fetchLogs(limit = 200): Promise<any[]> {
+  // 🔴 后端返回 { items, count }，前端组件按数组用 —— 不拆包会拿到对象，
+  //    computed 里 .filter 直接报错，页面就显示「暂无日志」。
+  const res: any = await apiGet('/logging/recent', { limit })
+  if (Array.isArray(res)) return res
+  return res?.items || []
 }
 
 /** 清空日志。 */

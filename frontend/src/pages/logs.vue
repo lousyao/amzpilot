@@ -2,6 +2,7 @@
 /**
  * 运行日志 —— SSE 实时推送。
  */
+import { getToken } from '@/api/amzpilot'
 import { clearLogs, fetchLogs } from '@/api/selection'
 
 interface LogEntry {
@@ -28,7 +29,12 @@ const visible = computed(() =>
 
 function connect() {
   source?.close()
-  source = new EventSource('/api/v1/logging')
+  // 🔴 EventSource 不能带 Authorization 头，鉴权中间件支持 ?token=
+  //    不带就会 401，页面永远显示「未连接」。
+  const token = getToken()
+  // 历史已由 fetchLogs 拉过，这里 limit=0 只订阅增量，避免同一条日志出现两遍
+  const url = `/api/v1/logging?limit=0${token ? `&token=${encodeURIComponent(token)}` : ''}`
+  source = new EventSource(url)
   source.onopen = () => { connected.value = true }
   source.onmessage = (event) => {
     try {

@@ -19,8 +19,11 @@ router = ResponseAPIRouter()
 
 @router.post("/run")
 def trigger_run(category_id: Optional[str] = Query(None)) -> Dict[str, Any]:
-    """立即触发一次采集（后台执行，接口立即返回）。"""
-    scheduler.run_in_background("manual")
+    """立即触发一次采集（后台执行，接口立即返回）。
+
+    ``category_id`` 指定时只采这个类目（调试/补采用），否则按队列取本轮名额。
+    """
+    scheduler.run_in_background("manual", [category_id] if category_id else None)
     return {
         "message": "采集任务已启动，完成后可在运行记录中查看",
         "category_id": category_id,

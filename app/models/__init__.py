@@ -77,6 +77,8 @@ class CategoryTreeNode(Base):
     #    prio 越小越先采（「优先采集」把值减到当前最小值以下 → 置顶）。
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
     prio: Mapped[int] = mapped_column(Integer, default=0, index=True)
+    # 上次真正抓过这个类目的时间：采集队列靠它轮转，避免每轮都从头抓同样的类目
+    last_collected_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
 
 

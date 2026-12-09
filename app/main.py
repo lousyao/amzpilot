@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import sys
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import AsyncIterator
 
@@ -52,12 +53,20 @@ logging.getLogger("httpcore").setLevel(logging.WARNING)
 apscheduler = BackgroundScheduler(timezone="Asia/Shanghai")
 
 
+def _next_run_time() -> datetime:
+    """下一轮采集时间（供前端展示）。"""
+    interval = int(config.get("system", "schedule_interval_minutes", default=90) or 90)
+    return datetime.now() + timedelta(minutes=interval)
+
+
 def _scheduled_job() -> None:
     """定时采集任务。"""
     if not config.get("system", "enabled", default=True):
         logger.info("[scheduler] 系统已停用定时采集")
         return
     try:
+        # 下一轮时间按「本轮开始 + 周期」算，和 APScheduler 的实际排期一致
+        scheduler.set_next_run(_next_run_time())
         logger.info("[scheduler] 定时采集开始")
         result = scheduler.run_now("schedule")
         logger.info("[scheduler] 定时采集结束: %s", result.get("message"))
@@ -118,9 +127,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     logger.info("[amzpilot] 数据库就绪 v%s", __version__)
 
     interval = int(config.get("system", "schedule_interval_minutes", default=90) or 90)
+    # 🔴 首次运行不能等整个周期（90 分钟）：服务起来后 1 分钟先跑一轮，
+    #    否则用户看到「已启用」却永远没有采集动作（status.next_run_at 还是 null）。
+    first_run = datetime.now() + timedelta(minutes=1)
     apscheduler.add_job(
         _scheduled_job,
-        trigger=IntervalTrigger(minutes=interval),
+        trigger=IntervalTrigger(minutes=interval, start_date=first_run),
         id="amzpilot_crawl",
         replace_existing=True,
         max_instances=1,
@@ -128,7 +140,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         misfire_grace_time=600,
     )
     apscheduler.start()
-    logger.info("[amzpilot] 定时任务已启动，周期 %d 分钟", interval)
+    scheduler.set_next_run(first_run)
+    logger.info(
+        "[amzpilot] 定时任务已启动，周期 %d 分钟，首轮 %s",
+        interval,
+        first_run.strftime("%H:%M"),
+    )
 
     yield
 

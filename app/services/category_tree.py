@@ -363,8 +363,24 @@ def collection_targets(
     rows = list(db.execute(select(CategoryTreeNode)).scalars())
     if only_enabled:
         rows = [r for r in rows if r.enabled]
-    # 子类目优先：顶层类目（level 0）是聚合页，抓子类目价值更高 → 同优先级时沉底
-    rows.sort(key=lambda r: (int(r.prio or 0), 0 if r.level > 0 else 1, int(r.sort or 0), r.name))
+
+    # 🔴 排序决定「全站什么时候能采完」：
+    #    1) prio 越小越先（负值是用户手动置顶，一次性插队）；
+    #    2) 没采过的先采，采过的按上次时间从旧到新轮转 ——
+    #       否则每轮都抓同一批头部类目，全站永远铺不开。
+    #    3) 子类目优先（顶层聚合页价值低）。
+    from datetime import datetime as _dt
+
+    rows.sort(
+        key=lambda r: (
+            int(r.prio or 0),
+            0 if r.last_collected_at is None else 1,
+            r.last_collected_at or _dt.min,
+            0 if r.level > 0 else 1,
+            int(r.sort or 0),
+            r.name,
+        )
+    )
     counts = product_counts(db)
     by_id = {r.node_id: r for r in rows_all(db)}
     out: List[Dict[str, Any]] = []
@@ -391,6 +407,9 @@ def collection_targets(
                 "level": r.level,
                 "prio": int(r.prio or 0),
                 "enabled": bool(r.enabled),
+                "last_collected_at": (
+                    r.last_collected_at.isoformat() if r.last_collected_at else ""
+                ),
                 "product_count": counts.get(r.node_id, 0),
             }
         )
@@ -413,6 +432,24 @@ def set_enabled(db: Session, node_id: str, enabled: bool) -> Optional[CategoryTr
     row.updated_at = datetime.now()
     db.flush()
     return row
+
+
+def mark_collected(db: Session, node_id: str, success: bool = True) -> None:
+    """记录某类目刚被「处理」：更新 last_collected_at，成功时消耗一次性置顶。
+
+    🔴 失败也要记时间（否则抓不动的类目会永远排在最前，每轮都浪费一个名额）。
+       失败保留负优先级 → 用户置顶的类目仍会在下一轮优先重试。
+    """
+    row = db.execute(
+        select(CategoryTreeNode).where(CategoryTreeNode.node_id == node_id)
+    ).scalar_one_or_none()
+    if row is None:
+        return
+    row.last_collected_at = datetime.now()
+    if success and int(row.prio or 0) < 0:
+        row.prio = 0
+    row.updated_at = datetime.now()
+    db.flush()
 
 
 def set_enabled_batch(db: Session, node_ids: List[str], enabled: bool) -> int:

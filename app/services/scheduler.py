@@ -111,14 +111,20 @@ class SchedulerService:
         finally:
             _run_lock.release()
 
-    def run_in_background(self, trigger: str = "manual") -> None:
-        """在后台线程执行采集，供 API 立即返回。"""
+    def run_in_background(
+        self, trigger: str = "manual", category_ids: Optional[List[str]] = None
+    ) -> None:
+        """在后台线程执行采集，供 API 立即返回。
+
+        Args:
+            category_ids: 指定只采这些类目（None = 按队列取本轮名额）。
+        """
 
         def _target() -> None:
             try:
-                self.run_now(trigger)
+                self.run_now(trigger, category_ids)
             except Exception:
-                pass
+                logger.exception("[scheduler] 后台采集线程异常")
 
         threading.Thread(target=_target, name="scout-run", daemon=True).start()
 
@@ -143,6 +149,13 @@ class SchedulerService:
         items_total = 0
         message = ""
 
+        logger.info(
+            "[scheduler] 开始采集（%s），本轮 %d 个类目：%s",
+            trigger,
+            len(cats),
+            "、".join(c.get("name", c["id"]) for c in cats) or "（空）",
+        )
+
         try:
             if not collector.available():
                 message = (
@@ -166,8 +179,18 @@ class SchedulerService:
                         stats["notes"].append(
                             f"{cat.get('name', cat['id'])} 间隔不足，跳过（还需 {need // 60} 分钟）"
                         )
+                        logger.info(
+                            "[scheduler] 跳过 %s：距上次采集不足间隔（还需 %d 分钟）",
+                            cat.get("name", cat["id"]),
+                            need // 60,
+                        )
                         continue
 
+                    logger.info(
+                        "[scheduler] 抓取 %s（%s）",
+                        cat.get("name", cat["id"]),
+                        cat.get("url", ""),
+                    )
                     try:
                         # 🔴 用 fetch_sync 而不是 asyncio.run(collector.fetch(...))：
                         #    Playwright 的页面对象绑定创建它的 event loop，
@@ -193,12 +216,40 @@ class SchedulerService:
                         break
                     except Exception as exc:
                         stats["notes"].append(f"{cat.get('name', cat['id'])} 抓取失败: {exc}")
+                        logger.warning(
+                            "[scheduler] %s 抓取失败：%s",
+                            cat.get("name", cat["id"]),
+                            exc,
+                        )
+                        # 失败也记「尝试时间」，把这个类目排到队尾，别卡住整条队列
+                        try:
+                            from app.services import category_tree as tree_service
+
+                            with session_scope() as session:
+                                tree_service.mark_collected(
+                                    session, cat.get("node_id") or cat["id"], success=False
+                                )
+                        except Exception:  # noqa: BLE001
+                            pass
                         continue
 
                     with session_scope() as session:
                         created, updated = scout.persist_scrape(session, result, run_id)
+                        # 记录采集时间 + 消耗一次性置顶，保证下一轮轮转到别的类目
+                        from app.services import category_tree as tree_service
+
+                        tree_service.mark_collected(
+                            session, cat.get("node_id") or cat["id"]
+                        )
                         items_total += result.count
                     ok_count += 1
+                    logger.info(
+                        "[scheduler] %s 完成：%d 条（新增 %d / 更新 %d）",
+                        cat.get("name", cat["id"]),
+                        result.count,
+                        created,
+                        updated,
+                    )
                     stats.setdefault("results", []).append(
                         {
                             "category": cat.get("name", cat["id"]),
@@ -241,6 +292,14 @@ class SchedulerService:
                     }
                 else:
                     self._challenge = {}
+
+            logger.info(
+                "[scheduler] 本轮结束：成功 %d/%d 个类目，商品 %d 条%s",
+                ok_count,
+                len(cats),
+                items_total,
+                f"（{message}）" if message else "",
+            )
 
         return {
             "success": ok_count > 0,
