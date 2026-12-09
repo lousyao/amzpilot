@@ -122,3 +122,49 @@ def collect_category_tree(
     if not started:
         raise HTTPException(status_code=409, detail="类目树采集正在进行中")
     return ApiResponse(success=True, message=f"类目树采集已启动（展开 {depth} 层）")
+
+
+@router.get("/categories/tree/targets")
+def get_collection_targets(
+    limit: int = 200,
+    include_disabled: bool = False,
+    db: Session = Depends(get_db),
+) -> List[Dict[str, Any]]:
+    """采集队列（从类目树派生，按优先级排序）。
+
+    前端「采集类目」页用它展示：谁先采、谁被跳过。
+
+    Args:
+        limit: 返回条数上限。
+        include_disabled: true 时把「跳过」的类目也返回（展示用）。
+    """
+    targets = tree_service.collection_targets(db, limit=None, only_enabled=not include_disabled)
+    return targets[: max(1, limit)]
+
+
+@router.patch("/categories/tree/{node_id}/toggle")
+def toggle_tree_node(node_id: str, enabled: bool = True, db: Session = Depends(get_db)) -> ApiResponse:
+    """标记类目「采集 / 跳过」。"""
+    row = tree_service.set_enabled(db, node_id, enabled)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"类目节点不存在：{node_id}")
+    db.commit()
+    return ApiResponse(
+        success=True,
+        message=f"{row.name} 已{'加入' if enabled else '跳过'}采集",
+        data={"node_id": row.node_id, "enabled": bool(row.enabled), "prio": int(row.prio or 0)},
+    )
+
+
+@router.post("/categories/tree/{node_id}/priority")
+def bump_tree_priority(node_id: str, db: Session = Depends(get_db)) -> ApiResponse:
+    """把类目优先级置顶（同时打开采集开关）。"""
+    row = tree_service.bump_priority(db, node_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"类目节点不存在：{node_id}")
+    db.commit()
+    return ApiResponse(
+        success=True,
+        message=f"{row.name} 已置顶为优先采集",
+        data={"node_id": row.node_id, "enabled": bool(row.enabled), "prio": int(row.prio or 0)},
+    )

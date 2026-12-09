@@ -72,6 +72,11 @@ class CategoryTreeNode(Base):
     url: Mapped[str] = mapped_column(String(512), default="")
     slug: Mapped[str] = mapped_column(String(128), default="")
     product_count: Mapped[Optional[int]] = mapped_column(Integer, default=None)
+    # 采集开关与优先级（2026-12-09 新增）
+    # 🔴 采集目标不再是用户手填的类目表，而是这张树：enabled=是否采这个类目，
+    #    prio 越小越先采（「优先采集」把值减到当前最小值以下 → 置顶）。
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    prio: Mapped[int] = mapped_column(Integer, default=0, index=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
 
 

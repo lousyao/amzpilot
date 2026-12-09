@@ -3,7 +3,7 @@
  *
  * 与后端 FastAPI 端点一一对应（app/api/endpoints/*.py）。
  */
-import { apiDelete, apiGet, apiPost, apiPut } from './amzpilot'
+import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from './amzpilot'
 
 // ---------------------------------------------------------------- 商品 / 榜单
 
@@ -213,7 +213,47 @@ export interface CategoryTreeNode {
   url: string
   slug: string
   product_count: number | null
+  /** 是否加入采集（true=采集，false=跳过） */
+  enabled?: boolean
+  /** 优先级，越小越先采 */
+  prio?: number
   children?: CategoryTreeNode[]
+}
+
+/** 采集队列条目（从类目树派生）。 */
+export interface CollectionTarget {
+  id: string
+  node_id: string
+  name: string
+  parent_name: string
+  path_names: string[]
+  path: string
+  url: string
+  level: number
+  prio: number
+  enabled: boolean
+  product_count: number
+}
+
+/** 采集队列（按优先级排序）。 */
+export function fetchCollectionTargets(
+  limit = 600,
+  includeDisabled = false,
+): Promise<CollectionTarget[]> {
+  return apiGet('/categories/tree/targets', { limit, include_disabled: includeDisabled })
+}
+
+/** 标记类目采集 / 跳过。 */
+export function toggleCategoryTarget(nodeId: string, enabled: boolean): Promise<any> {
+  return apiPatch(
+    `/categories/tree/${encodeURIComponent(nodeId)}/toggle?enabled=${enabled ? 'true' : 'false'}`,
+    {},
+  )
+}
+
+/** 把类目置顶为优先采集。 */
+export function prioritizeCategoryTarget(nodeId: string): Promise<any> {
+  return apiPost(`/categories/tree/${encodeURIComponent(nodeId)}/priority`, {})
 }
 
 /** 亚马逊全站类目树（嵌套）。 */

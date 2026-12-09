@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import traceback
 from datetime import datetime
@@ -23,6 +24,8 @@ from app.core.database import session_scope
 from app.core.shutdown import is_stopping
 from app.models import Run
 from app.services import scout
+
+logger = logging.getLogger("amzpilot")
 
 # 运行锁：保证同一时刻只有一个采集任务在跑（并发导航极易触发风控）
 _run_lock = threading.Lock()
@@ -250,12 +253,38 @@ class SchedulerService:
         }
 
     def _pick_categories(self, category_ids: Optional[List[str]]) -> List[Dict[str, Any]]:
-        """按配置选取本轮要抓的类目。"""
+        """按配置选取本轮要抓的类目。
+
+        🔴 2026-12-09 起采集目标来自【类目树】：enabled=采集、prio=优先级。
+           不再读用户手填的类目表（那张表逐步废弃），只有在树还没采集时
+           才回退到旧配置，保证首次运行也有东西可抓。
+        """
+        limit = int(config.get("system", "max_categories_per_run", default=3) or 3)
+
+        targets: List[Dict[str, Any]] = []
+        try:
+            from app.services import category_tree as tree_service
+
+            with session_scope() as session:
+                targets = tree_service.collection_targets(session)
+        except Exception as exc:  # noqa: BLE001
+            targets = []
+            logger.warning("[scheduler] 读取类目树采集目标失败：%s", exc)
+
+        if targets:
+            if category_ids:
+                wanted = set(category_ids)
+                targets = [
+                    c for c in targets
+                    if c["id"] in wanted or c.get("node_id") in wanted
+                ]
+            return targets[:limit]
+
+        # 兜底：类目树还没采集过 → 用旧配置
         cats = config.enabled_categories()
         if category_ids:
             wanted = set(category_ids)
             cats = [c for c in cats if c["id"] in wanted]
-        limit = int(config.get("system", "max_categories_per_run", default=3) or 3)
         return cats[:limit]
 
 

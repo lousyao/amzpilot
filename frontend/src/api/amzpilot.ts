@@ -89,6 +89,13 @@ export async function apiDelete<T = any>(url: string): Promise<T> {
   return res.data
 }
 
+/** PATCH 请求。 */
+export async function apiPatch<T = any>(url: string, payload?: any): Promise<T> {
+  const res: ApiResponse<T> = await instance.patch(url, payload)
+  if (!res.success) throw new Error(res.message || '请求失败')
+  return res.data
+}
+
 /** 登录：返回令牌并保存。 */
 export async function login(name: string, password: string): Promise<string> {
   const res: ApiResponse<{ token: string }> = await instance.post('/auth/login', {

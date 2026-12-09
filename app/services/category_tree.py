@@ -258,6 +258,9 @@ def tree(db: Session, only_with_products: bool = False) -> List[Dict[str, Any]]:
             "slug": row.slug,
             # 商品数按子树累加（父类目要带出子类目的商品）
             "product_count": counts.get(row.node_id, 0),
+            # 采集开关与优先级（前端菜单/采集类目页都要用）
+            "enabled": bool(row.enabled),
+            "prio": int(row.prio or 0),
             "children": [],
         }
 
@@ -298,9 +301,115 @@ def flat_list(db: Session) -> List[Dict[str, Any]]:
             "parent_id": r.parent_id,
             "url": r.url,
             "product_count": r.product_count,
+            "enabled": bool(r.enabled),
+            "prio": int(r.prio or 0),
         }
         for r in rows
     ]
+
+
+# ---------------------------------------------------------------- 采集目标（树驱动）
+
+def new_releases_url(row: CategoryTreeNode) -> str:
+    """由类目树的 Best Sellers 链接推出同节点的 New Releases 链接。
+
+    🔴 亚马逊两个榜单是同构 URL，只换路径前缀与 ref：
+       /Best-Sellers-xxx/zgbs/<slug>/<node>
+       → /gp/new-releases/<slug>/<node>/ref=zg_bsnr_nav_<slug>_<level>_<parent>
+    """
+    slug = row.slug or ""
+    node = row.node_id
+    parent = row.parent_id or ""
+    if not slug or not node:
+        return row.url
+    return (
+        f"https://www.amazon.com/gp/new-releases/{slug}/{node}"
+        f"/ref=zg_bsnr_nav_{slug}_{row.level}_{parent}"
+    )
+
+
+def collection_targets(
+    db: Session,
+    limit: Optional[int] = None,
+    only_enabled: bool = True,
+) -> List[Dict[str, Any]]:
+    """本轮采集要抓的类目清单（从类目树派生，不再读用户手填的类目表）。
+
+    🔴 用户要求（2026-12-09）：「默认采集全站子类目，不用设置 URL 和名称，
+       只需要调整优先级、把某些类目跳过」。所以：
+       - 采集目标 = 类目树里 enabled 的节点（默认全部启用）
+       - 顺序 = prio 升序（越小越先）→ 同级再按 Amazon 原始顺序 → 名称
+       - id 用 ``slug-node``（和商品表里存的 category_id 同一格式）
+    """
+    rows = list(db.execute(select(CategoryTreeNode)).scalars())
+    if only_enabled:
+        rows = [r for r in rows if r.enabled]
+    # 子类目优先：顶层类目（level 0）是聚合页，抓子类目价值更高 → 同优先级时沉底
+    rows.sort(key=lambda r: (int(r.prio or 0), 0 if r.level > 0 else 1, int(r.sort or 0), r.name))
+    counts = product_counts(db)
+    by_id = {r.node_id: r for r in rows_all(db)}
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        # 同名类目很多（Accessories 在手机/汽车/工具下各有一个），
+        # 采集队列里要带父级名，否则用户没法区分。
+        parent = by_id.get(r.parent_id or "")
+        names: List[str] = []
+        cur = parent
+        hops = 0
+        while cur is not None and hops < 5:
+            names.insert(0, cur.name)
+            cur = by_id.get(cur.parent_id or "")
+            hops += 1
+        out.append(
+            {
+                "id": f"{r.slug}-{r.node_id}" if r.slug and r.node_id.isdigit() else r.node_id,
+                "node_id": r.node_id,
+                "name": r.name,
+                "parent_name": parent.name if parent else "",
+                "path_names": names,
+                "path": f"{r.slug}/{r.node_id}",
+                "url": new_releases_url(r),
+                "level": r.level,
+                "prio": int(r.prio or 0),
+                "enabled": bool(r.enabled),
+                "product_count": counts.get(r.node_id, 0),
+            }
+        )
+    return out[:limit] if limit else out
+
+
+def rows_all(db: Session) -> List[CategoryTreeNode]:
+    """全部节点（含被跳过的），供内部构造父级路径用。"""
+    return list(db.execute(select(CategoryTreeNode)).scalars())
+
+
+def set_enabled(db: Session, node_id: str, enabled: bool) -> Optional[CategoryTreeNode]:
+    """标记某个类目「采集 / 跳过」。"""
+    row = db.execute(
+        select(CategoryTreeNode).where(CategoryTreeNode.node_id == node_id)
+    ).scalar_one_or_none()
+    if row is None:
+        return None
+    row.enabled = bool(enabled)
+    row.updated_at = datetime.now()
+    db.flush()
+    return row
+
+
+def bump_priority(db: Session, node_id: str) -> Optional[CategoryTreeNode]:
+    """把某个类目优先级置顶（并顺带打开采集开关）。"""
+    row = db.execute(
+        select(CategoryTreeNode).where(CategoryTreeNode.node_id == node_id)
+    ).scalar_one_or_none()
+    if row is None:
+        return None
+    lowest = db.execute(select(func.min(CategoryTreeNode.prio))).scalar_one()
+    base = int(lowest or 0)
+    row.prio = base - 1
+    row.enabled = True
+    row.updated_at = datetime.now()
+    db.flush()
+    return row
 
 
 def count(db: Session) -> int:

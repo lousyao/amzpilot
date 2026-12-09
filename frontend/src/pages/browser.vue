@@ -11,10 +11,12 @@ import {
   fetchCategoryTree,
   fetchRankings,
   fetchSites,
+  prioritizeCategoryTarget,
   type CategoryTreeNode,
   type ProductItem,
 } from '@/api/selection'
 import CategoryTree from '@/components/selection/CategoryTree.vue'
+import ProductDetailDrawer from '@/components/selection/ProductDetailDrawer.vue'
 
 const tree = ref<CategoryTreeNode[]>([])
 const items = ref<ProductItem[]>([])
@@ -23,6 +25,12 @@ const loading = ref(false)
 const treeLoading = ref(true)
 const keyword = ref('')
 const collecting = ref(false)
+
+// 商品详情抽屉
+const detailOpen = ref(false)
+const detailItem = ref<ProductItem | null>(null)
+// 「优先采集类目」按钮的瞬时状态
+const prioritizing = ref(false)
 
 /** 选中类目的名称与祖先路径（面包屑） */
 const selectedPath = computed<string[]>(() => {
@@ -92,6 +100,26 @@ const filteredItems = computed<ProductItem[]>(() => {
 
 watch(selected, loadItems)
 
+/** 把当前选中的类目置顶为「优先采集」 */
+async function prioritizeSelected() {
+  if (!selected.value) return
+  prioritizing.value = true
+  try {
+    await prioritizeCategoryTarget(selected.value)
+    await loadTree()
+  } catch (error) {
+    console.error('[browser] 置顶类目失败', error)
+  } finally {
+    prioritizing.value = false
+  }
+}
+
+/** 打开商品详情 */
+function openDetail(item: ProductItem) {
+  detailItem.value = item
+  detailOpen.value = true
+}
+
 /** 采集美国站类目（默认只展开一级：40 个顶层 + 约 500 个子类目，几分钟） */
 async function collectTree() {
   collecting.value = true
@@ -136,6 +164,18 @@ function formatPrice(value?: number | null) {
             <span class="mx-1">·</span>
           </template>
           <span>{{ filteredItems.length }} 个商品</span>
+          <VBtn
+            v-if="selected"
+            size="x-small"
+            variant="tonal"
+            color="primary"
+            class="ms-2"
+            prepend-icon="mdi-arrow-up-bold"
+            :loading="prioritizing"
+            @click="prioritizeSelected"
+          >
+            优先采集类目
+          </VBtn>
         </p>
       </div>
       <div class="d-flex ga-2 align-center">
@@ -171,7 +211,7 @@ function formatPrice(value?: number | null) {
 
       <div class="browse-content">
         <div v-if="filteredItems.length" class="product-grid">
-          <VCard v-for="item in filteredItems" :key="item.asin" class="product-card">
+          <VCard v-for="item in filteredItems" :key="item.asin" class="product-card" @click="openDetail(item)">
             <div class="product-card__image">
               <span v-if="item.rank" class="product-card__rank">{{ item.rank }}</span>
               <img v-if="item.image_url" :src="item.image_url" :alt="item.title" loading="lazy" />
@@ -213,5 +253,7 @@ function formatPrice(value?: number | null) {
         </div>
       </div>
     </div>
+
+    <ProductDetailDrawer v-model="detailOpen" :product="detailItem" />
   </div>
 </template>
