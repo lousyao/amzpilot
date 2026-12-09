@@ -13,11 +13,45 @@ from app.api.response import ResponseAPIRouter
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.models import Product
+from app.models import CategoryTreeNode, Product, ProductCategory
 from app.schemas import ProductOut
 from app.services import scout
 
 router = ResponseAPIRouter()
+
+
+def _repair_category_labels(db: Session, items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """修正历史脏数据导致商品卡显示「New Releases」的问题。
+
+    早期采集把榜单页标题当成了类目名，写进 ``products.category_name``，
+    于是浏览商品卡片会显示 «New Releases»。这里在输出前用关系表
+    ``product_categories`` 的直接节点名覆盖，只处理脏值，不动其他商品。
+    """
+    from sqlalchemy import select
+
+    stale = [
+        i for i in items
+        if (i.get("category_name") or "").strip().lower() in ("", "new releases")
+    ]
+    if not stale:
+        return items
+    asins = [i["asin"] for i in stale if i.get("asin")]
+    if not asins:
+        return items
+    rows = db.execute(
+        select(ProductCategory.asin, CategoryTreeNode.name)
+        .join(CategoryTreeNode, CategoryTreeNode.node_id == ProductCategory.node_id)
+        .where(
+            ProductCategory.asin.in_(asins),
+            ProductCategory.is_direct.is_(True),
+        )
+    ).all()
+    label = {asin: name for asin, name in rows if name}
+    for item in stale:
+        name = label.get(item.get("asin"))
+        if name:
+            item["category_name"] = name
+    return items
 
 
 @router.get("/rankings", response_model=List[ProductOut])
@@ -56,6 +90,7 @@ def list_rankings(
     )
     rows = list(db.execute(stmt).scalars())
     items = scout.enrich_with_history(db, [scout.product_to_dict(p) for p in rows])
+    items = _repair_category_labels(db, items)
     return [ProductOut(**i) for i in items]
 
 
@@ -71,6 +106,7 @@ def get_ranking(asin: str, db: Session = Depends(get_db)) -> ProductOut:
     if product is None:
         raise HTTPException(status_code=404, detail=f"未找到 ASIN {asin}")
     item = scout.enrich_with_history(db, [scout.product_to_dict(product)])[0]
+    item = _repair_category_labels(db, [item])[0]
     # 🔴 一个 ASIN 可同时属于多个类目（父类目 + 子类目），详情里列全，
     #    方便核对「这台商品到底挂在哪个 node 上」。
     from app.services import catalog

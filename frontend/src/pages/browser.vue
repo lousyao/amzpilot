@@ -325,7 +325,7 @@ function formatPrice(value?: number | null) {
               <StarRating :rating="item.rating" :reviews="item.reviews" :size="13" />
               <VChip v-if="item.stock === 0" size="x-small" variant="tonal" color="error">无货</VChip>
               <VChip v-else-if="item.stock && item.stock > 0" size="x-small" variant="tonal" color="warning">仅剩 {{ item.stock }}</VChip>
-              <VChip v-if="item.category_name" size="x-small" variant="tonal">{{ item.category_name }}</VChip>
+              <VChip v-if="item.category_name && item.category_name !== 'New Releases'" size="x-small" variant="tonal">{{ item.category_name }}</VChip>
             </VCardText>
           </VCard>
         </div>

@@ -180,6 +180,7 @@ onMounted(async () => {
         </VCardText>
         <VCardText class="pt-0 pb-2 d-flex flex-wrap ga-1 align-center">
           <StarRating :rating="item.rating" :reviews="item.reviews" :size="13" />
+          <VChip v-if="item.category_name && item.category_name !== 'New Releases'" size="x-small" variant="tonal">{{ item.category_name }}</VChip>
           <VChip v-if="item.stock === 0" size="x-small" variant="tonal" color="error">无货</VChip>
           <VChip v-else-if="item.stock && item.stock > 0" size="x-small" variant="tonal" color="warning">
             仅剩 {{ item.stock }}
