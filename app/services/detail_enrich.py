@@ -57,6 +57,12 @@ _state: Dict[str, Any] = {
     "progress": [],
 }
 
+# 🔴 优先队列：用户点开的商品、当前浏览类目的商品排在最前面。
+#    后台任务可能正跑着一大批（limit=300），这里插入后下一个就轮到，
+#    不用停任务、不用改 limit。
+_queue: List[str] = []
+_queue_lock = threading.Lock()
+
 
 def status() -> Dict[str, Any]:
     """补全任务状态 + 待补全数量（供前端展示进度）。"""
@@ -106,14 +112,20 @@ def _candidates(limit: int) -> List[str]:
 
 
 def enrich_async(limit: int = 60, asins: Optional[List[str]] = None) -> bool:
-    """后台启动详情补全。已在运行返回 False。"""
+    """后台启动详情补全。已在运行返回 False（用 enqueue 往运行中的任务插队）。"""
     if _state["running"]:
         return False
+    targets = [a.strip().upper() for a in (asins or []) if a and a.strip()]
+    if not targets:
+        targets = _candidates(limit)
+    with _queue_lock:
+        _queue.clear()
+        _queue.extend(dict.fromkeys(targets))
     _state.update(
         running=True,
         started_at=datetime.now().isoformat(),
         finished_at=None,
-        total=0,
+        total=len(targets),
         done=0,
         ok=0,
         fields=0,
@@ -125,14 +137,51 @@ def enrich_async(limit: int = 60, asins: Optional[List[str]] = None) -> bool:
     )
     threading.Thread(
         target=_worker,
-        args=(max(1, limit), list(asins or [])),
+        args=(max(1, limit),),
         daemon=True,
         name="detail-enrich",
     ).start()
     return True
 
 
-def _worker(limit: int, asins: List[str]) -> None:
+def enqueue(asins: List[str], front: bool = True) -> int:
+    """把 ASIN 插到补全队列最前面；任务没在跑就顺手启动。
+
+    返回本次真正新增（去重后）的数量。
+    """
+    clean = list(dict.fromkeys(a.strip().upper() for a in asins if a and a.strip()))
+    if not clean:
+        return 0
+    if _state["running"]:
+        with _queue_lock:
+            before = len(_queue)
+            if front:
+                _queue[:0] = [a for a in clean if a not in _queue]
+            else:
+                _queue.extend([a for a in clean if a not in _queue])
+            added = len(_queue) - before
+        _state["total"] += added
+        if added:
+            _ex_progress(f"插入优先队列 {added} 个商品")
+        return added
+    enrich_async(len(clean), clean)
+    return len(clean)
+
+
+def _take_next(need: int) -> Optional[str]:
+    with _queue_lock:
+        if _queue:
+            return _queue.pop(0)
+    # 队列空了再从库里捞，避免一次性把几千个 ASIN 塞进内存
+    candidates = _candidates(max(5, need))
+    with _queue_lock:
+        _queue.extend(candidates)
+        if _queue:
+            return _queue.pop(0)
+    return None
+
+
+def _worker(limit: int) -> None:
     import asyncio
     import random
 
@@ -143,9 +192,7 @@ def _worker(limit: int, asins: List[str]) -> None:
     runtime = get_runtime("collect")
 
     try:
-        targets = asins or _candidates(limit)
-        _state["total"] = len(targets)
-        if not targets:
+        if not _state["total"]:
             _ex_progress("没有需要补全的商品")
             return
         if not runtime.ensure_browser():
@@ -167,8 +214,9 @@ def _worker(limit: int, asins: List[str]) -> None:
 
         scheduler_obj = getattr(_scheduler_mod, "scheduler", None)
 
-        for asin in targets:
-            if is_stopping():
+        while _state["done"] < _state["total"] and not is_stopping():
+            asin = _take_next(max(5, _state["total"] - _state["done"]))
+            if not asin:
                 break
             while scheduler_obj is not None and scheduler_obj.is_running and not is_stopping():
                 _state["current"] = "等待采集任务结束"

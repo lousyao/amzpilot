@@ -6,7 +6,8 @@
  *    K 线数据来自数据库快照序列（snapshots），不是实时抓亚马逊页面 ——
  *    和卖家精灵/Keepa 的思路一致：曲线看的是历史价格与排名变化。
  */
-import { fetchProduct, fetchTrend, refreshProduct, type ProductItem } from '@/api/selection'
+import { enqueueProduct, fetchProduct, fetchTrend, refreshProduct, type ProductItem } from '@/api/selection'
+import StarRating from '@/components/common/StarRating.vue'
 
 const props = defineProps<{
   modelValue: boolean
@@ -27,6 +28,9 @@ const metric = ref<'price' | 'rank'>('price')
 // 当前展示的商品：先用列表里的数据立刻渲染，详情接口回来再补齐原生字段
 const view = ref<ProductItem | null>(null)
 const detailError = ref('')
+// 点开时若缺评分/评价/详情字段，自动插队补全（30 分钟内同一 ASIN 只触发一次）
+const queued = ref(false)
+let pollTimer: ReturnType<typeof setInterval> | null = null
 // 该 ASIN 命中的类目节点（关系表口径，可能多个）
 const cats = ref<ProductItem['categories']>([])
 
@@ -149,6 +153,7 @@ async function load() {
     const detail = await fetchProduct(asin)
     cats.value = detail?.categories || []
     view.value = { ...(view.value || {}), ...detail } as ProductItem
+    if (view.value) maybeEnqueue(asin, view.value)
   } catch (error) {
     console.warn('[detail] 加载类目归属失败', error)
   }
@@ -174,10 +179,54 @@ async function refreshDetail() {
   }
 }
 
+/** 缺字段时把 ASIN 插到后台补全队列最前面，并短暂轮询等结果 */
+function maybeEnqueue(asin: string, detail: ProductItem) {
+  const missing =
+    !detail.rating || detail.reviews === null || detail.reviews === undefined ||
+    !detail.brand || detail.bsr === null || detail.bsr === undefined
+  if (!missing || queued.value) return
+  const key = `amz_enrich_${asin}`
+  const last = Number(localStorage.getItem(key) || 0)
+  if (Date.now() - last < 30 * 60 * 1000) return
+  localStorage.setItem(key, String(Date.now()))
+  enqueueProduct(asin)
+    .then((res: any) => {
+      if (!res?.queued) return
+      queued.value = true
+      let ticks = 0
+      pollTimer = setInterval(async () => {
+        ticks += 1
+        try {
+          const fresh = await fetchProduct(asin)
+          view.value = { ...(view.value || {}), ...fresh } as ProductItem
+          if (fresh.rating && fresh.reviews !== null) stopPoll()
+        } catch {
+          /* 轮询失败不打扰用户，交给后台任务 */
+        }
+        if (ticks >= 10) {
+          // 轮询超时只是不再刷新，队列里的任务仍在跑；保留「详情采集中」提示，
+          // 等抽屉重新打开或手动刷新即可拿到结果。
+          if (pollTimer) clearInterval(pollTimer)
+          pollTimer = null
+        }
+      }, 5000)
+    })
+    .catch(() => {
+      /* 队列不可用时保持「刷新详情」按钮可用 */
+    })
+}
+
+function stopPoll() {
+  if (pollTimer) clearInterval(pollTimer)
+  pollTimer = null
+  queued.value = false
+}
+
 watch(
   () => [props.modelValue, props.product?.asin],
   ([v]) => {
     if (v) load()
+    else stopPoll()
   },
   { immediate: true },
 )
@@ -249,8 +298,8 @@ function openOnAmazon() {
             <span v-if="view.list_price && view.list_price !== view.price" class="text-caption text-medium-emphasis">
               标价 {{ formatPrice(view.list_price) }}
             </span>
-            <VChip v-if="view.rating" size="x-small" color="warning" variant="tonal">★ {{ view.rating.toFixed(1) }}</VChip>
-            <span class="text-caption text-medium-emphasis">{{ formatNum(view.reviews) }} 评价</span>
+            <StarRating :rating="view.rating" :reviews="view.reviews" :size="16" />
+            <span v-if="queued" class="text-caption text-medium-emphasis">详情采集中…</span>
           </div>
         </div>
         <VSpacer />

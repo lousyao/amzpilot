@@ -21,7 +21,7 @@
     <AssemblyName>AmzPilot</AssemblyName>
     <RootNamespace>AmzPilot</RootNamespace>
     <!-- 面板显示的版本号来自这里；CI 用 tag 覆盖（-p:Version=x.y.z） -->
-    <Version>1.5.0</Version>
+    <Version>1.5.1</Version>
     <ApplicationHighDpiMode>SystemAware</ApplicationHighDpiMode>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <!-- net48 不需要单文件打包与运行时自包含 -->

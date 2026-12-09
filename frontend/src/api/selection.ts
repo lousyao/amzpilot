@@ -340,6 +340,19 @@ export function refreshProduct(asin: string): Promise<any> {
   return apiPost(`/products/${encodeURIComponent(asin)}/refresh`, {})
 }
 
+/** 用户点开商品：插队补全详情（不阻塞页面）。 */
+export function enqueueProduct(asin: string): Promise<any> {
+  return apiPost(`/products/${encodeURIComponent(asin)}/enrich`, {})
+}
+
+/** 浏览某类目时：预采集该类目缺评分/评价的商品。 */
+export function enqueueCategory(nodeId: string, limit = 20): Promise<any> {
+  return apiPost(
+    `/products/enrich/category?node_id=${encodeURIComponent(nodeId)}&limit=${limit}`,
+    {},
+  )
+}
+
 /** 筛选规则。 */
 export function fetchRules(): Promise<any> {
   return apiGet('/rules')

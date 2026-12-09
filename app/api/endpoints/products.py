@@ -60,6 +60,46 @@ def ingest_from_extension(payload: Dict[str, Any]) -> Dict[str, Any]:
         persist_product_detail(db, data, source="extension")
     return {"asin": asin, "saved": True}
 
+@router.post("/products/enrich/category")
+def enrich_category(
+    node_id: str = Query(..., description="亚马逊类目节点 id"),
+    limit: int = Query(20, ge=1, le=100),
+) -> Dict[str, Any]:
+    """浏览商品时预采集当前类目：把缺评分/评价的商品插到补全队列最前面。
+
+    🔴 只在用户真正浏览该类目时触发，不会后台自动扫全站；
+       已在跑的后台补全任务不用停，插队即可。
+    """
+    from sqlalchemy import select
+
+    from app.core.database import session_scope
+    from app.models import Product, ProductCategory
+
+    with session_scope() as db:
+        rows = db.execute(
+            select(Product.asin)
+            .join(ProductCategory, ProductCategory.asin == Product.asin)
+            .where(
+                ProductCategory.node_id == str(node_id),
+                (Product.rating.is_(None)) | (Product.reviews.is_(None)),
+            )
+            .order_by(Product.rank.asc().nulls_last(), Product.last_seen.desc())
+            .limit(limit)
+        ).scalars().all()
+    added = detail_enrich.enqueue(list(rows))
+    return {"queued": added, "requested": len(rows)}
+
+
+@router.post("/products/{asin}/enrich")
+def enrich_single(asin: str) -> Dict[str, Any]:
+    """用户点开商品时触发：插到补全队列最前面，不阻塞页面。"""
+    asin = asin.strip().upper()
+    if len(asin) != 10:
+        raise HTTPException(status_code=400, detail="ASIN 格式不对")
+    added = detail_enrich.enqueue([asin])
+    return {"asin": asin, "queued": added, "running": detail_enrich._state["running"]}
+
+
 @router.post("/products/{asin}/refresh")
 def refresh_product(asin: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
     """同步刷新单个商品详情（详情抽屉「刷新详情」用，约 10 秒）。"""

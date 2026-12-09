@@ -12,6 +12,7 @@ import {
   fetchCategoryTree,
   fetchRankings,
   fetchSites,
+  enqueueCategory,
   fetchStats,
   fetchEnrichStatus,
   startProductEnrich,
@@ -22,6 +23,7 @@ import {
 import CategoryTree from '@/components/selection/CategoryTree.vue'
 import ProductDetailDrawer from '@/components/selection/ProductDetailDrawer.vue'
 import AsinBadge from '@/components/common/AsinBadge.vue'
+import StarRating from '@/components/common/StarRating.vue'
 
 const tree = ref<CategoryTreeNode[]>([])
 const items = ref<ProductItem[]>([])
@@ -134,7 +136,22 @@ const filteredItems = computed<ProductItem[]>(() => {
   )
 })
 
-watch(selected, loadItems)
+watch(selected, async (id) => {
+  loadItems()
+  if (!id) return
+  // 浏览即预采集：只把当前类目缺评分/评价的商品插队，不扫全站；
+  // 同一类目 10 分钟内只触发一次，避免来回点类目刷请求。
+  const key = `amz_precollect_${id}`
+  const last = Number(localStorage.getItem(key) || 0)
+  if (Date.now() - last < 10 * 60 * 1000) return
+  localStorage.setItem(key, String(Date.now()))
+  try {
+    const res: any = await enqueueCategory(id, 20)
+    if (res?.queued) notify(`已把当前类目 ${res.queued} 个商品的详情加入补全队列`)
+  } catch (error) {
+    console.warn('[browser] 预采集当前类目失败', error)
+  }
+})
 
 /** 把当前选中的类目置顶为「优先采集」 */
 async function prioritizeSelected() {
@@ -305,7 +322,7 @@ function formatPrice(value?: number | null) {
               <span v-else-if="item.est_sales_30d" class="text-caption text-medium-emphasis num">估 {{ item.est_sales_30d }}</span>
             </VCardText>
             <VCardText class="pt-0 pb-2 d-flex flex-wrap ga-1">
-              <VChip v-if="item.rating" size="x-small" variant="tonal" color="warning">★ {{ item.rating.toFixed(1) }}</VChip>
+              <StarRating :rating="item.rating" :reviews="item.reviews" :size="13" />
               <VChip v-if="item.stock === 0" size="x-small" variant="tonal" color="error">无货</VChip>
               <VChip v-else-if="item.stock && item.stock > 0" size="x-small" variant="tonal" color="warning">仅剩 {{ item.stock }}</VChip>
               <VChip v-if="item.category_name" size="x-small" variant="tonal">{{ item.category_name }}</VChip>
