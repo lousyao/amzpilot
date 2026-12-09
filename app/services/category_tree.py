@@ -27,6 +27,9 @@ from app.models import CategoryTreeNode, Product
 
 logger = logging.getLogger("amzpilot")
 
+# 「优先采集」置顶有效期（天）。到期自动失效，避免永久插队。
+PIN_DAYS = 3
+
 # 采集任务状态（进程内；重启后重置为 idle）
 _state: Dict[str, Any] = {
     "running": False,
@@ -102,6 +105,11 @@ def save_nodes(nodes: List[TreeNode]) -> int:
             row.url = node.url
             row.slug = node.slug
             row.product_count = node.product_count
+            # 🔴 采集器实际打开过这一页时才算「已展开」：
+            #    打开后 0 个子类目 = 真叶子；不标记的话叶子永远显示展开按钮，
+            #    采集目标也会永远把中间层当叶子。
+            if getattr(node, "expanded", False):
+                row.expanded_at = datetime.now()
             row.updated_at = datetime.now()
         db.flush()
     return saved
@@ -244,6 +252,54 @@ def product_counts(db: Session) -> Dict[str, int]:
     return counts
 
 
+def _enabled_map(rows: List[CategoryTreeNode]) -> Dict[str, bool]:
+    """每个节点的「实际是否采集」：父级被跳过，整棵子树都不采。
+
+    🔴 只改子节点自己的 enabled 不够：用户跳过一个大类后，
+       之后新展开出来的子类目默认 enabled=True，会重新混进采集队列。
+       所以在读取时沿父链判断，跳过父级 = 整组跳过。
+    🔴 用迭代而不是递归：历史数据里可能存在自指/环（父节点指回子节点），
+       递归会直接 RecursionError 打挂整个接口。
+    """
+    by_id = {r.node_id: r for r in rows}
+    cache: Dict[str, bool] = {}
+
+    def resolve(node_id: str) -> bool:
+        chain: List[CategoryTreeNode] = []
+        seen: set[str] = set()
+        cur = node_id
+        base = True
+        while cur:
+            if cur in cache:
+                base = cache[cur]
+                break
+            if cur in seen:
+                # 数据环：到此为止，按当前值处理，避免死循环
+                break
+            seen.add(cur)
+            row = by_id.get(cur)
+            if row is None:
+                base = True
+                break
+            chain.append(row)
+            cur = row.parent_id or ""
+        for item in reversed(chain):
+            base = bool(item.enabled) and base
+            cache[item.node_id] = base
+        return cache.get(node_id, base)
+
+    for row in rows:
+        resolve(row.node_id)
+    return cache
+
+
+def active_pin(row: CategoryTreeNode, now: Optional[datetime] = None) -> bool:
+    """置顶是否仍在 3 天有效期内。"""
+    if not row.pin_until:
+        return False
+    return row.pin_until > (now or datetime.now())
+
+
 def tree(db: Session, only_with_products: bool = False) -> List[Dict[str, Any]]:
     """读取类目树（嵌套结构）。
 
@@ -255,6 +311,8 @@ def tree(db: Session, only_with_products: bool = False) -> List[Dict[str, Any]]:
     if not rows:
         return []
 
+    now = datetime.now()
+    enabled_map = _enabled_map(rows)
     node_map: Dict[str, Dict[str, Any]] = {}
     counts = product_counts(db)
     for row in rows:
@@ -269,9 +327,13 @@ def tree(db: Session, only_with_products: bool = False) -> List[Dict[str, Any]]:
             "slug": row.slug,
             # 商品数按子树累加（父类目要带出子类目的商品）
             "product_count": counts.get(row.node_id, 0),
-            # 采集开关与优先级（前端菜单/采集类目页都要用）
-            "enabled": bool(row.enabled),
+            # enabled = 实际生效（父级跳过则子树一起跳过）；self_enabled = 本节点开关
+            "enabled": enabled_map.get(row.node_id, bool(row.enabled)),
+            "self_enabled": bool(row.enabled),
+            "blocked_by_parent": bool(row.enabled) and not enabled_map.get(row.node_id, True),
             "prio": int(row.prio or 0),
+            "pin_until": row.pin_until.isoformat() if active_pin(row, now) else None,
+            "pinned": active_pin(row, now),
             # 🔴 叶子判定：已展开过（确认没有下一层）且没有子节点。
             #    前端据此隐藏「+ 展开」按钮；未展开过的节点仍保留按钮。
             "expanded_at": row.expanded_at.isoformat() if row.expanded_at else None,
@@ -289,7 +351,11 @@ def tree(db: Session, only_with_products: bool = False) -> List[Dict[str, Any]]:
 
     for item in node_map.values():
         item["children"].sort(key=lambda n: (n["sort"], n["name"]))
-        item["is_leaf"] = bool(item["expanded_at"]) and not item["children"]
+        # 🔴 顶层不判叶子：亚马逊顶层一定还有子类目。
+        #    历史解析 bug 曾把顶层页的 0 子类目当成叶子，导致采集队列只剩顶层。
+        item["is_leaf"] = (
+            bool(item["expanded_at"]) and not item["children"] and int(item["level"]) > 0
+        )
 
     def prune(nodes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         out = []
@@ -363,45 +429,59 @@ def collection_targets(
 ) -> List[Dict[str, Any]]:
     """本轮采集要抓的类目清单（从类目树派生，不再读用户手填的类目表）。
 
-    🔴 用户要求（2026-12-09）：「默认采集全站子类目，不用设置 URL 和名称，
-       只需要调整优先级、把某些类目跳过」。所以：
-       - 采集目标 = 类目树里 enabled 的节点（默认全部启用）
-       - 顺序 = prio 升序（越小越先）→ 同级再按 Amazon 原始顺序 → 名称
-       - id 用 ``slug-node``（和商品表里存的 category_id 同一格式）
-    """
-    rows = list(db.execute(select(CategoryTreeNode)).scalars())
-    if only_enabled:
-        rows = [r for r in rows if r.enabled]
+    🔴 用户要求（2026-12-09）：
+       1) 默认只采【最底层类目】，包括 4 层以上；上层类目的 ASIN
+          本来就来自各叶子榜，采叶子等于把全站商品完整覆盖。
+       2) 不用设置 URL 和名称；只要手动排序、置顶（3 天）或跳过。
+       3) 跳过父类目 = 整棵子树跳过，之后新展开的子类目也不能混进来。
 
-    # 🔴 2026-12-09 用户要求：只采「最底层」类目。
-    #    ASIN 的真实排名挂在叶子类目上，采中间层会得到重复且不精确的排名。
-    #    这里按「当前树里没有子节点」判定叶子：尚未展开的节点先按叶子处理，
-    #    等它展开出子类目后自动降级为中间层，不再作为采集目标。
+    判定叶子：
+       - 已确认叶子：这一页打开过（``expanded_at`` 非空）且没有子节点；
+       - 未确认的当前末梢：还没展开过、但当前树里已经没有子节点。
+         它是「目前已知的最底层」，后台补全出子类目后会自动降级、
+         退出采集队列，不会永远采中间层。
+       - 顶层（level 0）永远不采：亚马逊顶层一定是聚合页，
+         ASIN 都来自下面的子类目，采顶层只会重复且拿不到真实竞争位次。
+    """
     all_rows = rows_all(db)
+    by_id = {r.node_id: r for r in all_rows}
+    enabled_map = _enabled_map(all_rows)
     parent_ids = {r.parent_id for r in all_rows if r.parent_id}
-    rows = [r for r in rows if r.node_id not in parent_ids]
+
+    # 置顶过期自动失效：不改 prio，只清 pin_until
+    now = datetime.now()
+    expired = [r for r in all_rows if r.pin_until and r.pin_until <= now]
+    for r in expired:
+        r.pin_until = None
+        r.updated_at = now
+    if expired:
+        db.flush()
+
+    rows = [
+        r for r in all_rows
+        if int(r.level) > 0
+        and r.node_id not in parent_ids
+        and (enabled_map.get(r.node_id, bool(r.enabled)) if only_enabled else True)
+    ]
     if not rows:
         return []
 
-    # 🔴 排序决定「全站什么时候能采完」：
-    #    1) prio 越小越先（负值是用户手动置顶，一次性插队）；
-    #    2) 没采过的先采，采过的按上次时间从旧到新轮转 ——
-    #       否则每轮都抓同一批头部类目，全站永远铺不开。
-    #    3) 子类目优先（顶层聚合页价值低）。
-    from datetime import datetime as _dt
-
+    # 🔴 排序：
+    #    1) 有效置顶最前，越近置顶越前；
+    #    2) 手动顺序 prio 越小越先；
+    #    3) 没采过的先采，采过的按上次时间从旧到新轮转。
     rows.sort(
         key=lambda r: (
+            0 if active_pin(r, now) else 1,
+            -(r.pin_until.timestamp()) if r.pin_until else 0,
             int(r.prio or 0),
             0 if r.last_collected_at is None else 1,
-            r.last_collected_at or _dt.min,
-            0 if r.level > 0 else 1,
+            r.last_collected_at or datetime.min,
             int(r.sort or 0),
             r.name,
         )
     )
     counts = product_counts(db)
-    by_id = {r.node_id: r for r in rows_all(db)}
     out: List[Dict[str, Any]] = []
     for r in rows:
         # 同名类目很多（Accessories 在手机/汽车/工具下各有一个），
@@ -424,8 +504,11 @@ def collection_targets(
                 "path": f"{r.slug}/{r.node_id}",
                 "url": new_releases_url(r),
                 "level": r.level,
+                "leaf_confirmed": r.expanded_at is not None,
                 "prio": int(r.prio or 0),
-                "enabled": bool(r.enabled),
+                "enabled": enabled_map.get(r.node_id, bool(r.enabled)),
+                "pinned": active_pin(r, now),
+                "pin_until": r.pin_until.isoformat() if active_pin(r, now) else "",
                 "last_collected_at": (
                     r.last_collected_at.isoformat() if r.last_collected_at else ""
                 ),
@@ -454,10 +537,11 @@ def set_enabled(db: Session, node_id: str, enabled: bool) -> Optional[CategoryTr
 
 
 def mark_collected(db: Session, node_id: str, success: bool = True) -> None:
-    """记录某类目刚被「处理」：更新 last_collected_at，成功时消耗一次性置顶。
+    """记录某类目刚被「处理」：只更新时间，不动手动排序 / 置顶。
 
-    🔴 失败也要记时间（否则抓不动的类目会永远排在最前，每轮都浪费一个名额）。
-       失败保留负优先级 → 用户置顶的类目仍会在下一轮优先重试。
+    🔴 置顶改成 3 天有效期（pin_until）后，不能再在采集成功时清优先级：
+       用户置顶是「这 3 天优先看这个类目」，不是「只插队一次」。
+       过期由 collection_targets / 页面读取时自动清理。
     """
     row = db.execute(
         select(CategoryTreeNode).where(CategoryTreeNode.node_id == node_id)
@@ -465,8 +549,6 @@ def mark_collected(db: Session, node_id: str, success: bool = True) -> None:
     if row is None:
         return
     row.last_collected_at = datetime.now()
-    if success and int(row.prio or 0) < 0:
-        row.prio = 0
     row.updated_at = datetime.now()
     db.flush()
 
@@ -542,6 +624,11 @@ def expand_children(db: Session, node_id: str) -> List[Dict[str, Any]]:
 
     children = collector.runtime.submit(run, timeout=240)
     saved = save_nodes(children)
+    # 🔴 打开过这一页就算已确认：没有子类目 = 真叶子，前端不再显示「+」，
+    #    采集队列也才敢把它当最底层目标。
+    row.expanded_at = datetime.now()
+    row.updated_at = datetime.now()
+    db.flush()
     logger.info("[tree] 展开 %s 得到 %d 个子类目（新增 %d）", row.name, len(children), saved)
     return [
         {
@@ -563,19 +650,76 @@ def expand_children(db: Session, node_id: str) -> List[Dict[str, Any]]:
 
 
 def bump_priority(db: Session, node_id: str) -> Optional[CategoryTreeNode]:
-    """把某个类目优先级置顶（并顺带打开采集开关）。"""
+    """把某个类目置顶 3 天（并顺带打开采集开关）。
+
+    🔴 不再把 prio 减成负数：负值是永久的，点几下就满屏「置顶」，
+       而且没有取消入口。现在只写 ``pin_until = now + 3 天``，
+       到期自动失效；用户也能手动取消。
+    """
+    from datetime import timedelta
+
     row = db.execute(
         select(CategoryTreeNode).where(CategoryTreeNode.node_id == node_id)
     ).scalar_one_or_none()
     if row is None:
         return None
-    lowest = db.execute(select(func.min(CategoryTreeNode.prio))).scalar_one()
-    base = int(lowest or 0)
-    row.prio = base - 1
+    row.pin_until = datetime.now() + timedelta(days=PIN_DAYS)
     row.enabled = True
+    # 🔴 置顶一个子类目时，父链可能早就被「整组跳过」了；
+    #    只打开自己不够，实际生效仍为 false。置顶视为明确意图，父链一起打开。
+    by_id = {r.node_id: r for r in db.execute(select(CategoryTreeNode)).scalars()}
+    cur = row
+    hops = 0
+    while cur.parent_id and hops < 12:
+        parent = by_id.get(cur.parent_id)
+        if parent is None:
+            break
+        if not parent.enabled:
+            parent.enabled = True
+        cur = parent
+        hops += 1
     row.updated_at = datetime.now()
     db.flush()
     return row
+
+
+def clear_pin(db: Session, node_id: str) -> Optional[CategoryTreeNode]:
+    """取消某个类目的置顶。"""
+    row = db.execute(
+        select(CategoryTreeNode).where(CategoryTreeNode.node_id == node_id)
+    ).scalar_one_or_none()
+    if row is None:
+        return None
+    row.pin_until = None
+    row.updated_at = datetime.now()
+    db.flush()
+    return row
+
+
+def reorder_targets(db: Session, node_ids: List[str]) -> int:
+    """按前端拖拽后的顺序重写 prio（1 开始递增）。
+
+    只调整手动顺序，保留置顶（pin_until）与采集开关；
+    置顶中的节点仍排在最前，到期后回到这里排好的位置。
+    """
+    ids = [str(i) for i in (node_ids or []) if i]
+    if not ids:
+        return 0
+    rows = db.execute(
+        select(CategoryTreeNode).where(CategoryTreeNode.node_id.in_(ids))
+    ).scalars().all()
+    by_id = {r.node_id: r for r in rows}
+    changed = 0
+    for index, node_id in enumerate(ids, start=1):
+        row = by_id.get(node_id)
+        if row is None:
+            continue
+        if int(row.prio or 0) != index:
+            row.prio = index
+            row.updated_at = datetime.now()
+            changed += 1
+    db.flush()
+    return changed
 
 
 # ---------------------------------------------------------------- 深层展开（后台增量）
@@ -587,7 +731,7 @@ def bump_priority(db: Session, node_id: str) -> Optional[CategoryTreeNode]:
 #    所以做成【增量任务】：每次只展开 limit 个「还没展开过」的节点，
 #    从浅到深排队，随时可停、可续，进度落库（expanded_at）。
 
-EXPAND_DEFAULT_MAX_DEPTH = 8
+EXPAND_DEFAULT_MAX_DEPTH = 12
 EXPAND_DEFAULT_LIMIT = 120
 EXPAND_WAIT = (6.0, 11.0)  # 每页等待区间（秒）：比采集慢一点，避免触发验证码
 

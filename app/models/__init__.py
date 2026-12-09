@@ -77,6 +77,9 @@ class CategoryTreeNode(Base):
     #    prio 越小越先采（「优先采集」把值减到当前最小值以下 → 置顶）。
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
     prio: Mapped[int] = mapped_column(Integer, default=0, index=True)
+    # 手动置顶的有效期。用户点「优先采集」只置顶 3 天，到期自动失效；
+    # 🔴 不直接改 prio，避免一次置顶永久插队（旧的负 prio 逻辑已废弃）。
+    pin_until: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     # 上次真正抓过这个类目的时间：采集队列靠它轮转，避免每轮都从头抓同样的类目
     last_collected_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     # 该类目是否已经向下展开过一层（空值 = 还没抓过子类目）。

@@ -25,9 +25,10 @@ const hasChildren = computed(() => (props.node.children?.length ?? 0) > 0)
 const isOpen = computed(() => props.expanded.has(props.node.id))
 const isChecked = computed(() => props.selected.has(props.node.id))
 const canExpand = computed(
-  () => !hasChildren.value && (props.node.level ?? 0) < 4 && Boolean(props.node.id),
+  () => !hasChildren.value && props.node.is_leaf !== true && Boolean(props.node.id),
 )
 const skipped = computed(() => props.node.enabled === false)
+const blocked = computed(() => props.node.blocked_by_parent === true)
 </script>
 
 <template>
@@ -63,7 +64,9 @@ const skipped = computed(() => props.node.enabled === false)
       <span v-else class="cfg-node__leaf" />
 
       <span class="cfg-node__label text-truncate" :title="node.name">{{ node.name }}</span>
-      <VChip v-if="skipped" size="x-small" variant="tonal" color="error" class="cfg-node__chip">跳过中</VChip>
+      <VChip v-if="skipped" size="x-small" variant="tonal" color="error" class="cfg-node__chip">
+        {{ blocked ? '父级已跳过' : '跳过中' }}
+      </VChip>
       <span class="cfg-node__count">{{ node.product_count || '' }}</span>
       <span class="cfg-node__actions">
         <VBtn size="x-small" variant="text" color="success" @click="emit('group', node, true)">整组采集</VBtn>

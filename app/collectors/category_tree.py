@@ -48,7 +48,7 @@ NAV_REF_RE = re.compile(r"zg_bs_nav_([a-z0-9-]+)_(\d+)(?:_(\d+))?")
 # URL 路径里最后一段纯数字 = node id
 NODE_ID_RE = re.compile(r"/(\d{4,})(?:/|$)")
 
-DEFAULT_MAX_DEPTH = 4
+DEFAULT_MAX_DEPTH = 8
 DEFAULT_MAX_NODES = 3000
 DEFAULT_NAV_WAIT = 30.0
 
@@ -65,6 +65,8 @@ class TreeNode:
     slug: str
     sort: int = 0
     product_count: Optional[int] = None
+    # 这一页是否真的打开过（用来判定叶子）。打开过且没有子节点 = 叶子。
+    expanded: bool = False
     children: List["TreeNode"] = field(default_factory=list)
 
     def to_dict(self, include_children: bool = False) -> Dict[str, Any]:
@@ -268,6 +270,8 @@ class CategoryTreeCollector:
                         # 轻微抖动，避免固定节奏
                         await asyncio.sleep(random.uniform(5.0, 9.0))
                         child_html = await self._navigate(page, parent.url)
+                        # 页面成功打开 = 这一层已确认；即使 0 个子类目也是叶子
+                        parent.expanded = True
                         children = self._parse_children(child_html, parent)
                         for child in children:
                             if self._register(child):

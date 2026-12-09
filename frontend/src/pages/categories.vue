@@ -10,6 +10,7 @@
  */
 import {
   batchToggleCategoryTargets,
+  clearCategoryTargetPin,
   collectCategoryTree,
   expandDeepCategoryTree,
   fetchCategoryChildren,
@@ -19,6 +20,7 @@ import {
   fetchExpandStatus,
   fetchSystem,
   prioritizeCategoryTarget,
+  reorderCategoryTargets,
   type CategoryTreeNode,
   type CollectionTarget,
 } from '@/api/selection'
@@ -40,7 +42,6 @@ function notify(text: string) {
 // ---------------- 树采集状态 ----------------
 const treeStatus = ref<Record<string, any>>({})
 let treeTimer: ReturnType<typeof setInterval> | null = null
-const treeDepth = ref(1)
 
 async function loadTreeStatus() {
   try {
@@ -50,7 +51,8 @@ async function loadTreeStatus() {
 
 async function collectTree() {
   try {
-    await collectCategoryTree(treeDepth.value)
+    // 不再提供「快速 1 层 / 标准 2 层」——默认一路采到叶子
+    await collectCategoryTree(8)
     await loadTreeStatus()
   } catch (error: any) {
     console.error('[categories] 采集类目树失败', error)
@@ -70,7 +72,7 @@ async function loadExpandStatus() {
 
 async function expandDeep() {
   try {
-    await expandDeepCategoryTree(120, 8)
+    await expandDeepCategoryTree(200, 12)
     await loadExpandStatus()
     notify('深层展开已开始，会自动跳过正在采集的时段')
   } catch (error: any) {
@@ -109,7 +111,7 @@ async function loadTargets() {
   }
 }
 
-/** 采集中的类目，已按后端给好的顺序（prio → 层级 → sort） */
+/** 采集中的类目，已按后端给好的顺序（置顶 → 手动顺序 → 轮转） */
 const queue = computed(() => targets.value.filter(t => t.enabled))
 
 const filteredQueue = computed(() => {
@@ -136,10 +138,58 @@ function orderOf(nodeId: string): number {
 watch([search, perPage], () => { page.value = 1 })
 watch(totalPages, (n) => { if (page.value > n) page.value = n })
 
-const topPrio = computed(() => {
-  const ps = queue.value.map(t => t.prio)
-  return ps.length ? Math.min(...ps) : 0
-})
+// ---------------- 拖拽排序 ----------------
+const dragging = ref<string | null>(null)
+const savingOrder = ref(false)
+
+function onDragStart(row: CollectionTarget, event: DragEvent) {
+  // 搜索状态下顺序是筛选后的子集，拖拽会算错全局位置
+  if (search.value.trim() || row.pinned) {
+    event.preventDefault()
+    return
+  }
+  dragging.value = row.node_id
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', row.node_id)
+  }
+}
+
+function onDragOver(row: CollectionTarget, event: DragEvent) {
+  if (!dragging.value || dragging.value === row.node_id || row.pinned) return
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+}
+
+async function onDrop(row: CollectionTarget) {
+  const fromId = dragging.value
+  dragging.value = null
+  if (!fromId || fromId === row.node_id || row.pinned) return
+  const arr = [...queue.value]
+  const from = arr.findIndex(t => t.node_id === fromId)
+  const to = arr.findIndex(t => t.node_id === row.node_id)
+  if (from < 0 || to < 0) return
+  const [moved] = arr.splice(from, 1)
+  arr.splice(to, 0, moved)
+  savingOrder.value = true
+  try {
+    await reorderCategoryTargets(arr.map(t => t.node_id))
+    await loadTargets()
+    notify(`已把「${moved.name}」移到第 ${to + 1} 位`)
+  } catch (error: any) {
+    console.error('[categories] 保存排序失败', error)
+    notify(error?.message || '保存排序失败')
+  } finally {
+    savingOrder.value = false
+  }
+}
+
+// ---------------- 置顶（3 天有效） ----------------
+function pinDaysLeft(row: CollectionTarget): number {
+  if (!row.pin_until) return 0
+  const left = new Date(row.pin_until).getTime() - Date.now()
+  return Math.max(0, Math.ceil(left / 86400000))
+}
 
 async function prioritize(row: CollectionTarget) {
   busy.value = row.node_id
@@ -147,10 +197,24 @@ async function prioritize(row: CollectionTarget) {
     await prioritizeCategoryTarget(row.node_id)
     await loadTargets()
     page.value = 1
-    notify(`${row.name} 已置顶`)
+    notify(`${row.name} 已置顶 3 天`)
   } catch (error: any) {
     console.error('[categories] 置顶失败', error)
     notify(error?.message || '置顶失败')
+  } finally {
+    busy.value = null
+  }
+}
+
+async function unpin(row: CollectionTarget) {
+  busy.value = row.node_id
+  try {
+    await clearCategoryTargetPin(row.node_id)
+    await loadTargets()
+    notify(`${row.name} 已取消置顶`)
+  } catch (error: any) {
+    console.error('[categories] 取消置顶失败', error)
+    notify(error?.message || '取消置顶失败')
   } finally {
     busy.value = null
   }
@@ -317,19 +381,8 @@ onBeforeUnmount(() => {
           亚马逊全站类目树：已 {{ treeStatus.last_stats?.nodes ?? allNodes.length }} 个节点
           <template v-if="treeStatus.last_run"> · 上次 {{ new Date(treeStatus.last_run).toLocaleString('zh-CN', { hour12: false }) }}</template>
         </div>
+        <VChip size="x-small" color="primary" variant="tonal">只采最底层（含 4 层以上）</VChip>
         <VSpacer />
-        <VSelect
-          v-model="treeDepth"
-          :items="[
-            { title: '快速：顶层 + 一级子类目', value: 1 },
-            { title: '标准：再展开一层', value: 2 },
-          ]"
-          density="compact"
-          variant="outlined"
-          hide-details
-          style="max-width: 13rem; min-width: 11rem"
-          label="展开层数"
-        />
         <VBtn
           color="primary"
           size="small"
@@ -394,7 +447,7 @@ onBeforeUnmount(() => {
         <div class="d-flex align-center justify-space-between flex-wrap ga-2">
           <div>
             <VCardTitle class="text-body-1">采集队列</VCardTitle>
-            <VCardSubtitle>按顺序从上往下采，点「优先」把当前类目置顶</VCardSubtitle>
+            <VCardSubtitle>当前末梢类目（顶层永不采；深层补全会自动把中间层移出队列）。拖动行调整顺序，「置顶」有效期 3 天</VCardSubtitle>
           </div>
           <VTextField
             v-model="search"
@@ -422,27 +475,74 @@ onBeforeUnmount(() => {
               <span class="text-end">商品</span>
               <span class="text-end">操作</span>
             </div>
-            <div v-for="row in pagedQueue" :key="row.node_id" class="queue__row">
+            <div
+              v-for="row in pagedQueue"
+              :key="row.node_id"
+              class="queue__row"
+              :class="{
+                'queue__row--dragging': dragging === row.node_id,
+                'queue__row--pinned': row.pinned,
+              }"
+              :draggable="!search.trim() && !row.pinned"
+              @dragstart="onDragStart(row, $event)"
+              @dragover="onDragOver(row, $event)"
+              @drop.prevent="onDrop(row)"
+              @dragend="dragging = null"
+            >
               <span class="queue__order">{{ orderOf(row.node_id) }}</span>
               <span class="queue__name">
+                <VIcon
+                  icon="mdi-drag-vertical"
+                  size="14"
+                  class="queue__grip"
+                  :class="{ 'queue__grip--disabled': row.pinned || !!search.trim() }"
+                />
                 <span class="queue__label" :title="row.path">
                   <span v-if="row.path_names?.length" class="queue__parent">
                     {{ row.path_names.join(' › ') }} ›
                   </span>
                   <span class="text-truncate">{{ row.name }}</span>
                 </span>
-                <VChip v-if="row.prio === topPrio" size="x-small" color="primary" variant="tonal" class="ms-2">置顶</VChip>
+                <VChip
+                  v-if="!row.leaf_confirmed"
+                  size="x-small"
+                  color="warning"
+                  variant="tonal"
+                  class="ms-2"
+                >
+                  待确认底层
+                </VChip>
+                <VChip
+                  v-if="row.pinned"
+                  size="x-small"
+                  color="primary"
+                  variant="tonal"
+                  class="ms-2"
+                >
+                  置顶 · 剩 {{ pinDaysLeft(row) }} 天
+                </VChip>
               </span>
               <span class="queue__meta text-end">{{ row.product_count || '' }}</span>
               <span class="queue__actions">
                 <VBtn
+                  v-if="row.pinned"
+                  size="x-small"
+                  variant="text"
+                  color="error"
+                  :loading="busy === row.node_id"
+                  @click="unpin(row)"
+                >
+                  取消置顶
+                </VBtn>
+                <VBtn
+                  v-else
                   size="x-small"
                   variant="text"
                   color="primary"
                   :loading="busy === row.node_id"
                   @click="prioritize(row)"
                 >
-                  优先
+                  置顶 3 天
                 </VBtn>
               </span>
             </div>
@@ -584,6 +684,25 @@ onBeforeUnmount(() => {
 .queue__row {
   min-block-size: 2.25rem;
   border-block-end: 1px solid rgba(var(--v-theme-on-surface), 0.05);
+  cursor: grab;
+}
+
+.queue__row--dragging {
+  opacity: 0.45;
+}
+
+.queue__row--pinned {
+  background: rgba(var(--v-theme-primary), 0.05);
+}
+
+.queue__grip {
+  flex: 0 0 auto;
+  margin-inline-end: 2px;
+  opacity: 0.45;
+}
+
+.queue__grip--disabled {
+  opacity: 0.12;
 }
 
 .queue__order {

@@ -237,10 +237,17 @@ export interface CategoryTreeNode {
   url: string
   slug: string
   product_count: number | null
-  /** 是否加入采集（true=采集，false=跳过） */
+  /** 是否加入采集（true=采集，false=跳过；父级跳过时子级也为 false） */
   enabled?: boolean
+  /** 本节点自己的开关（父级跳过时可能仍为 true） */
+  self_enabled?: boolean
+  /** 自己开着但父级被跳过 → 实际不采集 */
+  blocked_by_parent?: boolean
   /** 优先级，越小越先采 */
   prio?: number
+  /** 置顶到期时间（ISO），空=未置顶 */
+  pin_until?: string | null
+  pinned?: boolean
   /** 已确认没有下一层（真正的叶子类目，采集目标） */
   is_leaf?: boolean
   expanded_at?: string | null
@@ -257,8 +264,12 @@ export interface CollectionTarget {
   path: string
   url: string
   level: number
+  /** 是否已打开过该类目页确认没有下一层 */
+  leaf_confirmed?: boolean
   prio: number
   enabled: boolean
+  pinned?: boolean
+  pin_until?: string
   product_count: number
 }
 
@@ -296,9 +307,19 @@ export function fetchCategoryChildren(nodeId: string): Promise<CategoryTreeNode[
   return apiGet(`/categories/tree/${encodeURIComponent(nodeId)}/children`)
 }
 
-/** 把类目置顶为优先采集。 */
+/** 把类目置顶为优先采集（有效期 3 天）。 */
 export function prioritizeCategoryTarget(nodeId: string): Promise<any> {
   return apiPost(`/categories/tree/${encodeURIComponent(nodeId)}/priority`, {})
+}
+
+/** 取消类目置顶。 */
+export function clearCategoryTargetPin(nodeId: string): Promise<any> {
+  return apiDelete(`/categories/tree/${encodeURIComponent(nodeId)}/pin`)
+}
+
+/** 手动拖拽排序后保存队列顺序。 */
+export function reorderCategoryTargets(nodeIds: string[]): Promise<any> {
+  return apiPost('/categories/tree/reorder', { node_ids: nodeIds })
 }
 
 /** 亚马逊全站类目树（嵌套）。 */
@@ -317,7 +338,7 @@ export function fetchCategoryTreeStatus(): Promise<Record<string, any>> {
 }
 
 /** 触发类目树采集（后台跑，可在「采集类目」页看进度）。 */
-export function collectCategoryTree(depth = 2, force = false): Promise<any> {
+export function collectCategoryTree(depth = 8, force = false): Promise<any> {
   // 🔴 apiPost 只接 (url, payload)，查询串必须拼在 URL 上（与 triggerRun 同理）
   return apiPost(`/categories/tree/collect?depth=${depth}&force=${force ? 'true' : 'false'}`, {})
 }

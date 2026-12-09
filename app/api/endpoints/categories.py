@@ -109,14 +109,14 @@ def get_category_tree_status() -> Dict[str, Any]:
 
 @router.post("/categories/tree/collect")
 def collect_category_tree(
-    depth: int = 2,
+    depth: int = 8,
     force: bool = False,
 ) -> ApiResponse:
-    """后台触发全站类目树采集。
+    """后台触发全站类目树采集（默认一直采到叶子，含 4 层以上）。
 
     Args:
-        depth: 展开层数。1 = 只抓顶层 + 一级子类目（几分钟）；
-               2 = 再往下扩一层；更深会显著变慢且更容易触发风控。
+        depth: 最大展开层级。默认 8，覆盖亚马逊最深路径；
+               旧的「快速 / 标准」浅层采集已废弃。
         force: 是否重抓已入库节点。
     """
     started = tree_service.collect_async(force=force, max_depth=max(0, depth))
@@ -182,16 +182,45 @@ def toggle_tree_node(node_id: str, enabled: bool = True, db: Session = Depends(g
 
 @router.post("/categories/tree/{node_id}/priority")
 def bump_tree_priority(node_id: str, db: Session = Depends(get_db)) -> ApiResponse:
-    """把类目优先级置顶（同时打开采集开关）。"""
+    """把类目置顶 3 天（同时打开采集开关）。"""
     row = tree_service.bump_priority(db, node_id)
     if row is None:
         raise HTTPException(status_code=404, detail=f"类目节点不存在：{node_id}")
     db.commit()
     return ApiResponse(
         success=True,
-        message=f"{row.name} 已置顶为优先采集",
-        data={"node_id": row.node_id, "enabled": bool(row.enabled), "prio": int(row.prio or 0)},
+        message=f"{row.name} 已置顶 3 天",
+        data={
+            "node_id": row.node_id,
+            "enabled": bool(row.enabled),
+            "prio": int(row.prio or 0),
+            "pin_until": row.pin_until.isoformat() if row.pin_until else "",
+        },
     )
+
+
+@router.delete("/categories/tree/{node_id}/pin")
+def clear_tree_pin(node_id: str, db: Session = Depends(get_db)) -> ApiResponse:
+    """取消类目置顶。"""
+    row = tree_service.clear_pin(db, node_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"类目节点不存在：{node_id}")
+    db.commit()
+    return ApiResponse(success=True, message=f"{row.name} 已取消置顶")
+
+
+class TreeReorderRequest(BaseModel):
+    """拖拽排序：按前端排好的顺序重写 prio。"""
+
+    node_ids: List[str] = []
+
+
+@router.post("/categories/tree/reorder")
+def reorder_tree_targets(payload: TreeReorderRequest, db: Session = Depends(get_db)) -> ApiResponse:
+    """手动拖拽排序后的队列顺序落库。"""
+    changed = tree_service.reorder_targets(db, payload.node_ids)
+    db.commit()
+    return ApiResponse(success=True, message=f"已保存排序（{changed} 个类目调整）")
 
 
 class TreeBatchRequest(BaseModel):

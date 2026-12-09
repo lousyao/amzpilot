@@ -60,7 +60,27 @@ def init_db() -> None:
 
     Base.metadata.create_all(bind=engine)
     _migrate_missing_columns()
+    _normalize_priority()
     _backfill_product_categories()
+
+
+def _normalize_priority() -> None:
+    """清理旧版「负 prio 永久置顶」。
+
+    🔴 旧逻辑点一次「优先」就把 prio 减 1，点得越多值越小，
+       用户看到满屏「置顶」。新版置顶改用 ``pin_until``（3 天有效期），
+       所以启动时把历史负值归零，只保留一次归一化。
+    """
+    from sqlalchemy import text
+
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "UPDATE category_tree SET prio = 0, pin_until = NULL "
+                "WHERE prio < 0"
+            )
+        )
+
 
 
 def _backfill_product_categories() -> None:
