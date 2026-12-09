@@ -317,6 +317,7 @@ onBeforeUnmount(() => {
           亚马逊全站类目树：已 {{ treeStatus.last_stats?.nodes ?? allNodes.length }} 个节点
           <template v-if="treeStatus.last_run"> · 上次 {{ new Date(treeStatus.last_run).toLocaleString('zh-CN', { hour12: false }) }}</template>
         </div>
+        <VSpacer />
         <VSelect
           v-model="treeDepth"
           :items="[
@@ -326,7 +327,7 @@ onBeforeUnmount(() => {
           density="compact"
           variant="outlined"
           hide-details
-          style="max-width: 15rem"
+          style="max-width: 13rem; min-width: 11rem"
           label="展开层数"
         />
         <VBtn
@@ -334,15 +335,13 @@ onBeforeUnmount(() => {
           size="small"
           variant="flat"
           prepend-icon="mdi-cloud-download-outline"
-          :loading="treeStatus.running"
           :disabled="treeStatus.running"
           @click="collectTree"
         >
-          {{ treeStatus.running ? '采集中...' : '采集美国站类目树' }}
+          {{ treeStatus.running ? '采集中…' : '采集类目树' }}
         </VBtn>
         <VChip v-if="treeStatus.running" size="small" color="warning" variant="tonal">采集中</VChip>
         <VChip v-if="treeStatus.error" size="small" color="error" variant="tonal">{{ treeStatus.error }}</VChip>
-        <span class="text-caption text-medium-emphasis">深层类目可在树里点「+」按需展开，不用整站重采</span>
       </VCardText>
 
       <!-- 深层补全：全站几千节点，后台按浅→深增量展开，随时可续 -->
@@ -359,7 +358,6 @@ onBeforeUnmount(() => {
           color="secondary"
           variant="flat"
           prepend-icon="mdi-arrow-expand-down"
-          :loading="expandStatus.running"
           :disabled="expandStatus.running"
           @click="expandDeep"
         >
@@ -368,12 +366,12 @@ onBeforeUnmount(() => {
         <template v-if="expandStatus.running">
           <span class="text-caption">
             {{ expandStatus.done }} / {{ expandStatus.total }} · 新增 {{ expandStatus.added }} 子类目
-            <template v-if="expandStatus.current"> · 正在 {{ expandStatus.current }}</template>
-            <template v-if="expandStatus.eta_seconds"> · 预计还需 {{ fmtEta(expandStatus.eta_seconds) }}</template>
+            <template v-if="expandStatus.current"> · {{ expandStatus.current }}</template>
+            <template v-if="expandStatus.eta_seconds"> · 预计 {{ fmtEta(expandStatus.eta_seconds) }}</template>
           </span>
         </template>
-        <span v-else-if="expandStatus.finished_at" class="text-caption text-medium-emphasis">
-          上次完成 {{ new Date(expandStatus.finished_at).toLocaleString('zh-CN', { hour12: false }) }}
+        <span v-else class="text-caption text-medium-emphasis">
+          按浅→深逐个展开，采集任务运行时自动让路；也可在类目树里点「+」按需展开
         </span>
         <span v-if="expandStatus.last_error" class="text-caption text-error">{{ expandStatus.last_error }}</span>
       </VCardText>
