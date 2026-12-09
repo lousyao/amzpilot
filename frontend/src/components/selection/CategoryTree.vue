@@ -158,11 +158,21 @@ function clear() {
   max-block-size: calc(100vh - 11rem);
 }
 
+/* 🔴 卡片是 flex 列：正文要能收缩，滚动区才有自己的高度；
+   否则卡片按内容撑高后被 max-block-size 硬裁，最后一行被切一半。 */
+.browse-tree__card :deep(.v-card-text) {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-block-size: 0;
+}
+
 .browse-tree__scroll {
+  flex: 1 1 auto;
+  min-block-size: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
-  max-block-size: calc(100vh - 17rem);
   padding-inline-end: 4px;
 }
 
