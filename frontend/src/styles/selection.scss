@@ -122,8 +122,10 @@
 .browse-tree {
   width: 16rem;
   flex-shrink: 0;
-  max-height: calc(100vh - 12rem);
-  overflow-y: auto;
+  /* 🔴 类目菜单跟着商品区滚动一起走：外层不再自己滚（否则内外两层滚动条打架），
+     靠 sticky 固定在内容区顶部，菜单内部单独滚。 */
+  position: sticky;
+  top: calc(env(safe-area-inset-top, 0px) + 4.5rem);
 }
 
 .browse-content {

@@ -231,9 +231,10 @@ export function fetchCategoryTreeStatus(): Promise<Record<string, any>> {
   return apiGet('/categories/tree/status')
 }
 
-/** 触发类目树采集。 */
-export function collectCategoryTree(): Promise<any> {
-  return apiPost('/categories/tree/collect')
+/** 触发类目树采集（后台跑，可在「采集类目」页看进度）。 */
+export function collectCategoryTree(depth = 2, force = false): Promise<any> {
+  // 🔴 apiPost 只接 (url, payload)，查询串必须拼在 URL 上（与 triggerRun 同理）
+  return apiPost(`/categories/tree/collect?depth=${depth}&force=${force ? 'true' : 'false'}`, {})
 }
 
 /** 筛选规则。 */
@@ -336,4 +337,16 @@ export function estimateFba(payload: {
   freight?: number | null
 }): Promise<Record<string, any>> {
   return apiPost('/fba/estimate', payload)
+}
+
+
+/** 采购价匹配（1688 / 手动录入通用）。 */
+export function matchProcurement(payload: {
+  candidates: Array<Record<string, any>>
+  target_specs: Record<string, string>
+  require_specs?: string[]
+  max_price?: number | null
+  max_moq?: number | null
+}): Promise<Record<string, any> | null> {
+  return apiPost('/procurement/match', payload)
 }

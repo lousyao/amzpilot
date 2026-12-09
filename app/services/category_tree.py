@@ -17,12 +17,12 @@ import threading
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from app.collectors.category_tree import CategoryTreeCollector, TreeNode, collect_category_tree
 from app.core.database import session_scope
-from app.models import CategoryTreeNode
+from app.models import CategoryTreeNode, Product
 
 logger = logging.getLogger("amzpilot")
 
@@ -49,7 +49,10 @@ def _progress(message: str) -> None:
 
 
 def collect_async(force: bool = False, **kwargs: Any) -> bool:
-    """后台启动采集。已在运行中返回 False。"""
+    """后台启动采集。已在运行中返回 False。
+
+    kwargs 透传给 CategoryTreeCollector（如 max_depth / max_nodes）。
+    """
     if _state["running"]:
         return False
     _state.update(
@@ -103,6 +106,133 @@ def save_nodes(nodes: List[TreeNode]) -> int:
     return saved
 
 
+def _product_node_key(category_id: str) -> str:
+    """把商品上的 category_id 映射到类目树节点 ID。
+
+    商品的 category_id 形如 ``lawn-garden-361425011``（slug + 数字 node id），
+    类目树的节点 ID 是纯数字（一级及以下）或 slug（顶层）。
+    取最后一串数字作为节点 ID，没有数字就取第一段 slug。
+    """
+    if not category_id:
+        return ""
+    parts = [p for p in str(category_id).split("-") if p]
+    for part in reversed(parts):
+        if part.isdigit():
+            return part
+    return parts[0] if parts else ""
+
+
+def _node_map(db: Session) -> Dict[str, CategoryTreeNode]:
+    return {row.node_id: row for row in db.execute(select(CategoryTreeNode)).scalars()}
+
+
+def _product_slug_key(category_id: str) -> str:
+    """商品 category_id 的 slug 部分（顶层节点 ID）。
+
+    ``lawn-garden-361425011`` → ``lawn-garden``；``kitchen`` → ``kitchen``。
+    🔴 slug 自身含连字符（lawn-garden、cell-phones），只能剥掉结尾的数字段。
+    """
+    cid = str(category_id or "").strip()
+    if not cid:
+        return ""
+    head, _, tail = cid.rpartition("-")
+    if head and tail.isdigit():
+        return head
+    return cid
+
+
+def _descendant_ids(db: Session, node_id: str) -> List[str]:
+    """返回该节点及其全部后代的节点 ID。"""
+    rows = list(db.execute(select(CategoryTreeNode)).scalars())
+    children: Dict[str, List[str]] = {}
+    for row in rows:
+        if row.parent_id:
+            children.setdefault(row.parent_id, []).append(row.node_id)
+    out: List[str] = []
+    queue = [node_id]
+    seen = set()
+    while queue:
+        cur = queue.pop()
+        if cur in seen:
+            continue
+        seen.add(cur)
+        out.append(cur)
+        queue.extend(children.get(cur, []))
+    return out
+
+
+def match_category_ids(db: Session, node_id: str) -> List[str]:
+    """把「选中的类目节点」换成商品表里可匹配的 category_id 列表。
+
+    🔴 为什么要在服务端换算：
+       商品存的是 ``slug-nodeid``，菜单选中的是 nodeid；
+       而且父类目要包含全部子类目的商品（亚马逊的层级就是这种语义）。
+
+    🔴 为什么还要「前缀兜底」：
+       类目树按层抓取，深层节点（如 ``lawn-garden-361425011``）可能还没被采到，
+       但商品已经在库里了。只比节点 ID 会让用户点「Patio, Lawn & Garden」看到 0 条，
+       所以顶层节点额外按 ``<slug>-`` 前缀匹配。
+    """
+    node = db.execute(
+        select(CategoryTreeNode).where(CategoryTreeNode.node_id == node_id)
+    ).scalar_one_or_none()
+    keys = set(_descendant_ids(db, node_id))
+    if not keys:
+        return []
+
+    # 顶层节点的 slug 就是商品 category_id 的第一段；子节点不能这样兜底，
+    # 否则点某个子类目会把同级其它子类目的商品也算进来。
+    slug = ""
+    if node is not None and node.level == 0:
+        slug = node.slug or node.node_id
+
+    distinct = db.execute(select(Product.category_id).distinct()).scalars().all()
+    out: List[str] = []
+    for cid in distinct:
+        if not cid:
+            continue
+        if _product_node_key(cid) in keys:
+            out.append(cid)
+        elif slug and str(cid).startswith(slug + "-"):
+            out.append(cid)
+    return out
+
+
+def product_counts(db: Session) -> Dict[str, int]:
+    """每个类目节点下的商品数（含子类目累加）。"""
+    rows = list(db.execute(select(CategoryTreeNode)).scalars())
+    parent_of = {row.node_id: row.parent_id for row in rows}
+    distinct = [
+        (cid, n)
+        for cid, n in db.execute(
+            select(Product.category_id, func.count(Product.id)).group_by(Product.category_id)
+        ).all()
+        if cid
+    ]
+    counts: Dict[str, int] = {}
+    roots = {node_id for node_id, parent in parent_of.items() if not parent}
+    for cid, n in distinct:
+        key = _product_node_key(cid)
+        if not key:
+            continue
+        # 商品挂在还没采到的深层节点上（如 lawn-garden-361425011）：
+        # 归属到同 slug 的顶层节点，否则菜单上永远看不到这个数。
+        # 🔴 注意 slug 自身可能带连字符（lawn-garden / cell-phones），
+        #    不能按 split("-")[0] 取，要剥掉结尾那段数字。
+        if key not in parent_of:
+            head = _product_slug_key(cid)
+            key = head if head in roots else ""
+            if not key:
+                continue
+        cur: Optional[str] = key
+        hops = 0
+        while cur and hops < 10:
+            counts[cur] = counts.get(cur, 0) + n
+            cur = parent_of.get(cur)
+            hops += 1
+    return counts
+
+
 def tree(db: Session, only_with_products: bool = False) -> List[Dict[str, Any]]:
     """读取类目树（嵌套结构）。
 
@@ -115,6 +245,7 @@ def tree(db: Session, only_with_products: bool = False) -> List[Dict[str, Any]]:
         return []
 
     node_map: Dict[str, Dict[str, Any]] = {}
+    counts = product_counts(db)
     for row in rows:
         node_map[row.node_id] = {
             "id": row.node_id,
@@ -125,7 +256,8 @@ def tree(db: Session, only_with_products: bool = False) -> List[Dict[str, Any]]:
             "sort": row.sort,
             "url": row.url,
             "slug": row.slug,
-            "product_count": row.product_count,
+            # 商品数按子树累加（父类目要带出子类目的商品）
+            "product_count": counts.get(row.node_id, 0),
             "children": [],
         }
 

@@ -6,7 +6,14 @@
  *    改为浏览【后端采集好的数据】：
  *    左侧是复刻亚马逊站点的类目树菜单，右侧是商品网格。
  */
-import { fetchCategoryTree, fetchRankings, fetchSites, type CategoryTreeNode, type ProductItem } from '@/api/selection'
+import {
+  collectCategoryTree,
+  fetchCategoryTree,
+  fetchRankings,
+  fetchSites,
+  type CategoryTreeNode,
+  type ProductItem,
+} from '@/api/selection'
 import CategoryTree from '@/components/selection/CategoryTree.vue'
 
 const tree = ref<CategoryTreeNode[]>([])
@@ -15,6 +22,23 @@ const selected = ref<string | null>(null)
 const loading = ref(false)
 const treeLoading = ref(true)
 const keyword = ref('')
+const collecting = ref(false)
+
+/** 选中类目的名称与祖先路径（面包屑） */
+const selectedPath = computed<string[]>(() => {
+  if (!selected.value) return []
+  const walk = (list: CategoryTreeNode[], chain: CategoryTreeNode[]): CategoryTreeNode[] => {
+    for (const node of list) {
+      const here = [...chain, node]
+      if (node.id === selected.value) return here
+      const found = walk(node.children || [], here)
+      if (found.length) return found
+    }
+    return []
+  }
+  return walk(tree.value, []).map(n => n.name)
+})
+
 
 // 国家站点下拉（为未来多站点打基础）
 const sites = ref<any[]>([])
@@ -68,6 +92,23 @@ const filteredItems = computed<ProductItem[]>(() => {
 
 watch(selected, loadItems)
 
+/** 采集美国站类目（默认只展开一级：40 个顶层 + 约 500 个子类目，几分钟） */
+async function collectTree() {
+  collecting.value = true
+  try {
+    await collectCategoryTree(1)
+    // 采集是后台任务，轮询一下让菜单尽快出现
+    for (let i = 0; i < 40 && !tree.value.length; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 3000))
+      await loadTree()
+    }
+  } catch (error) {
+    console.error('[browser] 触发类目采集失败', error)
+  } finally {
+    collecting.value = false
+  }
+}
+
 onMounted(async () => {
   await loadSites()
   await loadTree()
@@ -83,10 +124,18 @@ function formatPrice(value?: number | null) {
 <template>
   <div>
     <div class="d-flex align-center justify-space-between mb-4 flex-wrap ga-2">
-      <div>
+      <div style="min-width: 0">
         <h1 class="text-h5 font-weight-bold">浏览商品</h1>
-        <p class="text-body-2 text-medium-emphasis mb-0">
-          浏览后端采集好的数据 · 共 {{ items.length }} 个商品
+        <p class="text-body-2 text-medium-emphasis mb-0 d-flex align-center ga-1 flex-wrap">
+          <template v-if="selectedPath.length">
+            <span>类目：</span>
+            <template v-for="(name, i) in selectedPath" :key="i">
+              <VIcon v-if="i" icon="mdi-chevron-right" size="14" />
+              <span>{{ name }}</span>
+            </template>
+            <span class="mx-1">·</span>
+          </template>
+          <span>{{ filteredItems.length }} 个商品</span>
         </p>
       </div>
       <div class="d-flex ga-2 align-center">
@@ -95,7 +144,8 @@ function formatPrice(value?: number | null) {
           :items="sites.map((s: any) => ({ title: s.name, value: s.key }))"
           density="compact"
           hide-details
-          style="min-width: 10rem"
+          variant="outlined"
+          style="min-width: 9.5rem"
           prepend-inner-icon="mdi-earth"
           label="站点"
         />
@@ -103,9 +153,11 @@ function formatPrice(value?: number | null) {
           v-model="keyword"
           density="compact"
           hide-details
+          variant="outlined"
           placeholder="搜索当前类目内的商品"
           style="min-width: 14rem"
           clearable
+          prepend-inner-icon="mdi-magnify"
         />
       </div>
     </div>
@@ -142,10 +194,22 @@ function formatPrice(value?: number | null) {
           </VCard>
         </div>
 
+        <!-- 还没有类目树：引导先采集美国站类目 -->
+        <div v-else-if="!tree.length && !treeLoading" class="text-center text-medium-emphasis py-12">
+          <VIcon icon="mdi-sitemap-outline" size="56" class="mb-2" />
+          <div class="text-h6 mb-1">还没有类目数据</div>
+          <div class="text-body-2 mb-4">采集亚马逊美国站的类目菜单，之后就能按类目浏览商品</div>
+          <VBtn color="primary" :loading="collecting" prepend-icon="mdi-cloud-download-outline" @click="collectTree">
+            采集美国站类目
+          </VBtn>
+        </div>
+
         <div v-else-if="!loading" class="text-center text-medium-emphasis py-12">
-          <VIcon icon="mdi-web" size="64" class="mb-4" />
-          <div class="text-h6 mb-1">该类目暂无商品</div>
-          <div class="text-body-2">先在「运行记录」页触发一次采集</div>
+          <VIcon icon="mdi-package-variant" size="56" class="mb-2" />
+          <div class="text-h6 mb-1">
+            {{ selected ? '该类目暂无商品' : '暂无商品' }}
+          </div>
+          <div class="text-body-2">采集会按「采集类目」里启用的类目抓 New Releases 榜单</div>
         </div>
       </div>
     </div>

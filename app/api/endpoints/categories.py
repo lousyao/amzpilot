@@ -107,9 +107,18 @@ def get_category_tree_status() -> Dict[str, Any]:
 
 
 @router.post("/categories/tree/collect")
-def collect_category_tree() -> ApiResponse:
-    """后台触发全站类目树采集。"""
-    started = tree_service.collect_async()
+def collect_category_tree(
+    depth: int = 2,
+    force: bool = False,
+) -> ApiResponse:
+    """后台触发全站类目树采集。
+
+    Args:
+        depth: 展开层数。1 = 只抓顶层 + 一级子类目（几分钟）；
+               2 = 再往下扩一层；更深会显著变慢且更容易触发风控。
+        force: 是否重抓已入库节点。
+    """
+    started = tree_service.collect_async(force=force, max_depth=max(0, depth))
     if not started:
         raise HTTPException(status_code=409, detail="类目树采集正在进行中")
-    return ApiResponse(success=True, message="类目树采集已启动")
+    return ApiResponse(success=True, message=f"类目树采集已启动（展开 {depth} 层）")

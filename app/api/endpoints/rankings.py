@@ -32,7 +32,16 @@ def list_rankings(
 
     stmt = select(Product)
     if category_id:
-        stmt = stmt.where(Product.category_id == category_id)
+        # 🔴 类目菜单选中的是树节点 ID（如 361425011），商品存的是
+        #    slug-nodeid（如 lawn-garden-361425011），且父类目要包含子类目商品。
+        #    这里换算成可匹配的 category_id 列表，而不是简单等值比较。
+        from app.services import category_tree as tree_service
+
+        ids = tree_service.match_category_ids(db, category_id)
+        if ids:
+            stmt = stmt.where(Product.category_id.in_(ids))
+        else:
+            stmt = stmt.where(Product.category_id == category_id)
     stmt = (
         stmt.order_by(Product.last_seen.desc(), Product.rank.asc().nullslast())
         .offset(offset)
@@ -92,16 +101,42 @@ def get_trend(
     return info
 @router.get("/stats")
 def get_stats(db: Session = Depends(get_db)) -> Dict[str, Any]:
-    """库存统计。"""
+    """仪表盘统计：库存 + 采集 + 失败 + 系统运行时长。"""
+    import time
+    from datetime import datetime
+
     from sqlalchemy import func, select
 
-    from app.models import Snapshot
+    from app.models import Run, Snapshot
 
     total = list(db.execute(select(Product)).scalars())
     snapshot_count = db.execute(select(func.count(Snapshot.id))).scalar_one()
+
+    # 采集统计（runs 表）
+    runs = list(db.execute(select(Run)).scalars())
+    ok_runs = [r for r in runs if r.status == "success"]
+    failed_runs = [r for r in runs if r.status == "failed"]
+    items_collected = sum((r.items_total or 0) for r in ok_runs)
+
+    # 系统运行时长：进程启动时间（用模块加载时间近似）
+    boot_ts = getattr(get_stats, "_boot_ts", None)
+    if boot_ts is None:
+        boot_ts = time.time()
+        get_stats._boot_ts = boot_ts  # type: ignore[attr-defined]
+    uptime_seconds = int(time.time() - boot_ts)
+
     return {
-            "products": len(total),
-            "shortlisted": len([p for p in total if p.status == "shortlisted"]),
-            "rejected": len([p for p in total if p.status == "rejected"]),
-            "snapshots": snapshot_count,
-        }
+        "products": len(total),
+        "shortlisted": len([p for p in total if p.status == "shortlisted"]),
+        "rejected": len([p for p in total if p.status == "rejected"]),
+        "snapshots": snapshot_count,
+        # 采集数据
+        "runs_total": len(runs),
+        "runs_ok": len(ok_runs),
+        "runs_failed": len(failed_runs),
+        "items_collected": items_collected,
+        "last_run_at": max((r.started_at for r in runs), default=None).isoformat() if runs else None,
+        # 系统运行时长
+        "uptime_seconds": uptime_seconds,
+        "process_started_at": datetime.fromtimestamp(boot_ts).isoformat(),
+    }

@@ -1,44 +1,34 @@
 <script setup lang="ts">
 /**
- * 亚马逊式类目树菜单。
+ * 亚马逊式类目菜单（浏览商品左侧）。
  *
- * 复刻亚马逊站点的类目层级：可展开的父节点 + 叶子节点。
- * 数据来自后端 /categories/tree（采集好的全站子类目）。
+ * 数据来自后端 /categories/tree —— 由 app/collectors/category_tree.py 采集
+ * 亚马逊美国站 zgbs 导航得到，节点 ID 与商品 category_id 有对应关系。
  */
-interface CategoryNode {
-  id: string
-  name: string
-  node_id?: string
-  parent_id?: string | null
-  level: number
-  children?: CategoryNode[]
-  product_count?: number
-}
+import type { CategoryTreeNode } from '@/api/selection'
+
+import CategoryTreeItem from './CategoryTreeItem.vue'
 
 const props = defineProps<{
-  nodes: CategoryNode[]
+  nodes: CategoryTreeNode[]
   modelValue?: string | null
 }>()
 
 const emit = defineEmits<{ 'update:modelValue': [string | null] }>()
 
-/** 展开状态（按节点 id 记录） */
+const search = ref('')
 const expanded = ref<Set<string>>(new Set())
 
-/** 搜索过滤 */
-const search = ref('')
-
-/** 过滤后的树：命中节点及其祖先链保留 */
-const filteredTree = computed<CategoryNode[]>(() => {
+/** 搜索过滤：命中节点保留，同时保留其祖先链 */
+const filteredTree = computed<CategoryTreeNode[]>(() => {
   const kw = search.value.trim().toLowerCase()
   if (!kw) return props.nodes
 
-  const filter = (list: CategoryNode[]): CategoryNode[] => {
-    const out: CategoryNode[] = []
+  const filter = (list: CategoryTreeNode[]): CategoryTreeNode[] => {
+    const out: CategoryTreeNode[] = []
     for (const node of list) {
       const children = filter(node.children || [])
-      const hit = (node.name || '').toLowerCase().includes(kw)
-      if (hit || children.length) {
+      if ((node.name || '').toLowerCase().includes(kw) || children.length) {
         out.push({ ...node, children })
       }
     }
@@ -47,11 +37,16 @@ const filteredTree = computed<CategoryNode[]>(() => {
   return filter(props.nodes)
 })
 
-/** 过滤时自动展开有命中的分支 */
+/** 有商品的节点总数（顶层层级展示用） */
+const rootCount = computed(() =>
+  props.nodes.reduce((sum, n) => sum + (n.product_count || 0), 0),
+)
+
 watch(search, (kw) => {
   if (!kw) return
+  // 搜索时把命中分支全部展开，避免「搜到了但看不见」
   const next = new Set<string>()
-  const walk = (list: CategoryNode[]) => {
+  const walk = (list: CategoryTreeNode[]) => {
     for (const node of list) {
       if (node.children?.length) {
         next.add(node.id)
@@ -63,29 +58,57 @@ watch(search, (kw) => {
   expanded.value = next
 })
 
-function toggle(node: CategoryNode) {
-  const set = new Set(expanded.value)
-  if (set.has(node.id)) set.delete(node.id)
-  else set.add(node.id)
-  expanded.value = set
+/** 选中项变化时，自动展开它的祖先链 */
+watch(
+  () => props.modelValue,
+  (id) => {
+    if (!id) return
+    const path = findPath(props.nodes, id)
+    if (!path.length) return
+    const next = new Set(expanded.value)
+    for (const node of path) next.add(node.id)
+    expanded.value = next
+  },
+  { immediate: true },
+)
+
+function findPath(list: CategoryTreeNode[], id: string, chain: CategoryTreeNode[] = []): CategoryTreeNode[] {
+  for (const node of list) {
+    const here = [...chain, node]
+    if (node.id === id) return here
+    const found = findPath(node.children || [], id, here)
+    if (found.length) return found
+  }
+  return []
 }
 
-function select(node: CategoryNode) {
-  emit('update:modelValue', node.id)
+function toggle(id: string) {
+  const next = new Set(expanded.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  expanded.value = next
 }
 
-/** 判断节点是否在展开链上（用于自动展开选中项） */
-function isExpanded(node: CategoryNode) {
-  return expanded.value.has(node.id)
+function select(node: CategoryTreeNode) {
+  // 再次点击已选中的节点 = 取消筛选，回到全部
+  emit('update:modelValue', props.modelValue === node.id ? null : node.id)
+}
+
+function clear() {
+  emit('update:modelValue', null)
 }
 </script>
 
 <template>
-  <VCard>
-    <VCardItem class="pb-2">
-      <VCardTitle class="text-body-1">类目</VCardTitle>
+  <VCard class="browse-tree__card">
+    <VCardItem class="pb-1">
+      <div class="d-flex align-center justify-space-between">
+        <VCardTitle class="text-body-1 font-weight-bold">类目</VCardTitle>
+        <span v-if="rootCount" class="text-caption text-medium-emphasis">{{ rootCount }} 件</span>
+      </div>
     </VCardItem>
-    <VCardText>
+
+    <VCardText class="pt-1 pb-2">
       <VTextField
         v-model="search"
         density="compact"
@@ -93,62 +116,92 @@ function isExpanded(node: CategoryNode) {
         hide-details
         placeholder="搜索类目"
         prepend-inner-icon="mdi-magnify"
+        clearable
         class="mb-2"
       />
-      <VList density="compact" bg-color="transparent" class="browse-tree__list">
-        <template v-for="node in filteredTree" :key="node.id">
-          <VListItem
-            class="browse-tree__item"
-            :class="{ 'browse-tree__item--active': modelValue === node.id }"
-            rounded="lg"
-            @click="select(node)"
-          >
-            <template #prepend>
-              <VBtn
-                v-if="node.children?.length"
-                :icon="isExpanded(node) ? 'mdi-menu-down' : 'mdi-menu-right'"
-                size="x-small"
-                variant="text"
-                @click.stop="toggle(node)"
-              />
-              <span v-else style="display: inline-block; width: 28px" />
-            </template>
-            <VListItemTitle class="text-body-2">{{ node.name }}</VListItemTitle>
-            <template v-if="node.product_count" #append>
-              <span class="text-caption text-medium-emphasis num">{{ node.product_count }}</span>
-            </template>
-          </VListItem>
 
-          <VList v-if="node.children?.length && isExpanded(node)" density="compact" bg-color="transparent">
-            <VListItem
-              v-for="child in node.children"
-              :key="child.id"
-              class="browse-tree__item"
-              :class="{ 'browse-tree__item--active': modelValue === child.id }"
-              rounded="lg"
-              @click="select(child)"
-            >
-              <template #prepend>
-                <VBtn
-                  v-if="child.children?.length"
-                  :icon="isExpanded(child) ? 'mdi-menu-down' : 'mdi-menu-right'"
-                  size="x-small"
-                  variant="text"
-                  @click.stop="toggle(child)"
-                />
-                <span v-else style="display: inline-block; width: 28px" />
-              </template>
-              <VListItemTitle class="text-body-2">{{ child.name }}</VListItemTitle>
-              <template v-if="child.product_count" #append>
-                <span class="text-caption text-medium-emphasis num">{{ child.product_count }}</span>
-              </template>
-            </VListItem>
-          </VList>
-        </template>
-      </VList>
-      <div v-if="!filteredTree.length" class="text-center text-medium-emphasis py-4 text-body-2">
-        暂无类目数据
+      <div class="browse-tree__scroll">
+        <!-- 全部类目 -->
+        <div
+          class="cat-node__row cat-node__row--parent browse-tree__all"
+          :class="{ 'browse-tree__item--active': !modelValue }"
+          @click="clear"
+        >
+          <span class="cat-node__leaf" />
+          <span class="cat-node__label">全部类目</span>
+        </div>
+
+        <CategoryTreeItem
+          v-for="node in filteredTree"
+          :key="node.id"
+          :node="node"
+          :depth="0"
+          :expanded="expanded"
+          :selected="modelValue || null"
+          @toggle="toggle"
+          @select="select"
+        />
+
+        <div v-if="!filteredTree.length" class="text-center text-medium-emphasis py-6 text-body-2">
+          {{ search ? '没有匹配的类目' : '暂无类目数据' }}
+        </div>
       </div>
     </VCardText>
   </VCard>
 </template>
+
+<style scoped>
+.browse-tree__card {
+  display: flex;
+  flex-direction: column;
+  /* 顶栏 4rem + 内容区上下留白，菜单不能顶出视口 */
+  max-block-size: calc(100vh - 11rem);
+}
+
+.browse-tree__scroll {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  max-block-size: calc(100vh - 17rem);
+  padding-inline-end: 4px;
+}
+
+.browse-tree__all {
+  margin-block-end: 4px;
+  border-block-end: 1px solid rgba(var(--v-theme-on-surface), 0.08);
+  border-radius: 0;
+}
+
+.browse-tree__item--active {
+  background: rgba(var(--v-theme-primary), 0.12);
+  color: rgb(var(--v-theme-primary));
+  font-weight: 600;
+}
+
+/* 复用 CategoryTreeItem 的行样式（scoped 样式不跨组件，这里补一份） */
+.cat-node__row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-block-size: 32px;
+  padding-inline-end: 8px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.cat-node__row:hover {
+  background: rgba(var(--v-theme-on-surface), 0.05);
+}
+
+.cat-node__leaf {
+  inline-size: 22px;
+  flex: 0 0 22px;
+}
+
+.cat-node__label {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  font-size: 0.8125rem;
+}
+</style>

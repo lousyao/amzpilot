@@ -17,6 +17,9 @@ const saving = ref(false)
 const treeStatus = ref<Record<string, any>>({})
 let treeTimer: ReturnType<typeof setInterval> | null = null
 
+/** 展开层数：1 = 顶层 + 一级子类目（几分钟）；2 = 再多一层（更慢、更易触发风控） */
+const treeDepth = ref(1)
+
 async function loadTreeStatus() {
   try {
     treeStatus.value = (await fetchCategoryTreeStatus()) || {}
@@ -25,7 +28,7 @@ async function loadTreeStatus() {
 
 async function collectTree() {
   try {
-    await collectCategoryTree()
+    await collectCategoryTree(treeDepth.value)
     await loadTreeStatus()
   } catch (error: any) {
     console.error('[categories] 采集类目树失败', error)
@@ -98,6 +101,18 @@ onMounted(load)
       </VCardItem>
       <VCardText>
         <div class="d-flex align-center ga-3 flex-wrap">
+          <VSelect
+            v-model="treeDepth"
+            :items="[
+              { title: '快速：顶层 + 一级子类目', value: 1 },
+              { title: '标准：再展开一层', value: 2 },
+            ]"
+            density="compact"
+            variant="outlined"
+            hide-details
+            style="max-width: 15rem"
+            label="展开层数"
+          />
           <VBtn
             color="primary"
             size="small"
@@ -106,10 +121,10 @@ onMounted(load)
             :disabled="treeStatus.running"
             @click="collectTree"
           >
-            {{ treeStatus.running ? '采集中...' : '采集全站类目树' }}
+            {{ treeStatus.running ? '采集中...' : '采集美国站类目树' }}
           </VBtn>
           <VChip v-if="treeStatus.running" size="small" color="warning" variant="tonal">
-            采集中（请勿关闭页面）
+            采集中（约 200 个请求/分钟级的慢速抓取）
           </VChip>
           <VChip v-if="treeStatus.error" size="small" color="error" variant="tonal">
             {{ treeStatus.error }}
