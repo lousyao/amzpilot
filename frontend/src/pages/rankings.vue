@@ -10,6 +10,8 @@ import {
   type ProductItem,
 } from '@/api/selection'
 import AsinBadge from '@/components/common/AsinBadge.vue'
+import StarRating from '@/components/common/StarRating.vue'
+import ProductDetailDrawer from '@/components/selection/ProductDetailDrawer.vue'
 
 const items = ref<ProductItem[]>([])
 const loading = ref(true)
@@ -43,6 +45,14 @@ const filtered = computed(() => {
 })
 
 const addedAsins = ref<Set<string>>(new Set())
+// 榜单单品详情抽屉（和浏览商品共用同一个组件）
+const detailOpen = ref(false)
+const detailItem = ref<ProductItem | null>(null)
+
+function openDetail(item: ProductItem) {
+  detailItem.value = item
+  detailOpen.value = true
+}
 const toast = ref('')
 const showToast = ref(false)
 
@@ -146,7 +156,12 @@ onMounted(async () => {
     <VProgressLinear v-if="loading" indeterminate color="primary" class="mb-4" />
 
     <div v-if="filtered.length" class="product-grid">
-      <VCard v-for="item in filtered" :key="item.asin" class="product-card">
+      <VCard
+        v-for="item in filtered"
+        :key="item.asin"
+        class="product-card product-card--clickable"
+        @click="openDetail(item)"
+      >
         <div class="product-card__image">
           <span v-if="item.rank" class="product-card__rank">{{ item.rank }}</span>
           <img v-if="item.image_url" :src="item.image_url" :alt="item.title" loading="lazy" />
@@ -163,11 +178,8 @@ onMounted(async () => {
           <span v-if="item.sales_30d" class="text-caption text-success num">{{ item.sales_30d }} 件/月</span>
           <span v-else-if="item.est_sales_30d" class="text-caption text-medium-emphasis num">估 {{ item.est_sales_30d }}</span>
         </VCardText>
-        <VCardText class="pt-0 pb-2 d-flex flex-wrap ga-1">
-          <VChip v-if="item.rating" size="x-small" variant="tonal" color="warning">
-            ★ {{ item.rating.toFixed(1) }}
-          </VChip>
-          <VChip v-if="item.reviews" size="x-small" variant="tonal">{{ item.reviews }} 评</VChip>
+        <VCardText class="pt-0 pb-2 d-flex flex-wrap ga-1 align-center">
+          <StarRating :rating="item.rating" :reviews="item.reviews" :size="13" />
           <VChip v-if="item.stock === 0" size="x-small" variant="tonal" color="error">无货</VChip>
           <VChip v-else-if="item.stock && item.stock > 0" size="x-small" variant="tonal" color="warning">
             仅剩 {{ item.stock }}
@@ -181,7 +193,7 @@ onMounted(async () => {
             block
             :prepend-icon="addedAsins.has(item.asin) ? 'mdi-check-circle' : 'mdi-bookmark-plus-outline'"
             :disabled="addedAsins.has(item.asin)"
-            @click="addToWatch(item)"
+            @click.stop="addToWatch(item)"
           >
             {{ addedAsins.has(item.asin) ? '已加入选品库' : '加入选品库' }}
           </VBtn>
@@ -194,5 +206,18 @@ onMounted(async () => {
       <div class="text-h6 mb-1">暂无数据</div>
       <div class="text-body-2">点右上角「立即采集」抓取 Amazon New Releases 榜单</div>
     </div>
+
+    <ProductDetailDrawer v-model="detailOpen" :product="detailItem" />
   </div>
 </template>
+
+<style scoped>
+.product-card--clickable {
+  cursor: pointer;
+  transition: box-shadow 0.15s ease, transform 0.15s ease;
+}
+.product-card--clickable:hover {
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12);
+  transform: translateY(-2px);
+}
+</style>
