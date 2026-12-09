@@ -116,6 +116,14 @@ class Product(Base):
     revenue_30d: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     fba_fee: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     bsr: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # 亚马逊商品页 BSR 是「大类 + 子类」两行，例如：
+    #   #2,809 in Sports & Outdoors（大类）
+    #   #22 in Camping Coolers（子类）
+    # bsr 保留为首次/主排名（兼容旧逻辑），下面四个字段分开存，供类目排名分析。
+    bsr_root: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    bsr_root_name: Mapped[str] = mapped_column(String(255), default="")
+    bsr_sub: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    bsr_sub_name: Mapped[str] = mapped_column(String(255), default="")
     street_date: Mapped[Optional[str]] = mapped_column(String(32), default="")
     listed_days: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     seller: Mapped[str] = mapped_column(String(255), default="")
@@ -232,6 +240,11 @@ class Snapshot(Base):
     # 数据来源：ranking / browser / manual
     source: Mapped[str] = mapped_column(String(32), default="ranking", index=True)
     rank: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # 商品页 BSR（大类/子类）也随快照留痕，K 线可切换「大类排名 / 子类排名」
+    bsr_root: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    bsr_root_name: Mapped[str] = mapped_column(String(255), default="")
+    bsr_sub: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    bsr_sub_name: Mapped[str] = mapped_column(String(255), default="")
     price: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     rating: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     reviews: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)

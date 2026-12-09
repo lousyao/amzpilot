@@ -70,6 +70,11 @@ const router = createRouter({
           meta: { requiresAuth: true },
         },
         {
+          path: '/sites',
+          component: () => import('../pages/sites.vue'),
+          meta: { requiresAuth: true },
+        },
+        {
           path: '/rules',
           component: () => import('../pages/rules.vue'),
           meta: { requiresAuth: true },

@@ -107,6 +107,17 @@ def get_site(key: str) -> Optional[SiteInfo]:
     )
 
 
+def active_site() -> SiteInfo:
+    """当前采集站点（配置 system.site，默认美国站）。
+
+    所有拼 URL 的地方都从这里取域名，多站点适配时只改配置，不改采集器。
+    """
+    from app.core.config import config
+
+    key = str(config.get("system", "site", default="us") or "us")
+    return get_site(key) or get_site("us")
+
+
 def enabled_sites() -> List[SiteInfo]:
     """已启用的站点。"""
     return [s for s in list_sites() if s.enabled]

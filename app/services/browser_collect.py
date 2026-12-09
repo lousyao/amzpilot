@@ -93,6 +93,10 @@ def persist_product_detail(
     _set("seller", data.get("seller"))
     _set("merchant", data.get("merchant"))
     _set("bsr", data.get("bsr"))
+    _set("bsr_root", data.get("bsr_root"))
+    _set("bsr_root_name", data.get("bsr_root_name"))
+    _set("bsr_sub", data.get("bsr_sub"))
+    _set("bsr_sub_name", data.get("bsr_sub_name"))
     _set("variants", data.get("variants"))
     _set("listed_days", data.get("listed_days"))
     _set("street_date", data.get("street_date"))
@@ -148,6 +152,10 @@ def persist_product_detail(
             run_id=run_id,
             source=source,
             rank=product.rank,
+            bsr_root=product.bsr_root,
+            bsr_root_name=product.bsr_root_name,
+            bsr_sub=product.bsr_sub,
+            bsr_sub_name=product.bsr_sub_name,
             price=product.price,
             rating=product.rating,
             reviews=product.reviews,

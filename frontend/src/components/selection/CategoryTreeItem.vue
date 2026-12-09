@@ -24,9 +24,9 @@ const hasChildren = computed(() => (props.node.children?.length ?? 0) > 0)
 const isOpen = computed(() => props.expanded.has(props.node.id))
 const isActive = computed(() => props.selected === props.node.id)
 const count = computed(() => props.node.product_count || 0)
-/** 叶子但还没抓到子类目、且没到亚马逊最深一层 → 显示「展开下一层」 */
+/** 叶子但还没确认过 → 显示「展开下一层」；已确认是叶子就不显示 */
 const canExpand = computed(
-  () => !hasChildren.value && (props.node.level ?? 0) < 4 && Boolean(props.node.id),
+  () => !hasChildren.value && !props.node.is_leaf && Boolean(props.node.id),
 )
 
 /** 点击行：选中类目；有子类目时同时展开 */

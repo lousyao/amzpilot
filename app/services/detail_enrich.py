@@ -39,8 +39,14 @@ from app.models import Product
 
 logger = logging.getLogger("amzpilot")
 
+def _detail_url(asin: str) -> str:
+    """按当前站点拼商品详情 URL（多站点只改 system.site）。"""
+    from app.services.sites import active_site
+
+    return f"{active_site().base_url}/dp/{asin}"
+
+
 DETAIL_WAIT = (4.0, 7.0)
-DETAIL_URL = "https://www.amazon.com/dp/{asin}"
 
 _state: Dict[str, Any] = {
     "running": False,
@@ -205,7 +211,7 @@ def _worker(limit: int) -> None:
             guard.consume(1)
             if guard.in_cooldown():
                 raise RuntimeError("COOLDOWN")
-            await page.goto(DETAIL_URL.format(asin=asin), wait_until="domcontentloaded", timeout=60000)
+            await page.goto(_detail_url(asin), wait_until="domcontentloaded", timeout=60000)
             await asyncio.sleep(random.uniform(*DETAIL_WAIT))
             payload = await page.evaluate(EXTRACT_PRODUCT_JS)
             return payload or {}
@@ -303,7 +309,7 @@ def enrich_one(asin: str) -> Dict[str, Any]:
         try:
             guard.check_budget()
             guard.consume(1)
-            await page.goto(DETAIL_URL.format(asin=asin), wait_until="domcontentloaded", timeout=60000)
+            await page.goto(_detail_url(asin), wait_until="domcontentloaded", timeout=60000)
             await asyncio.sleep(random.uniform(*DETAIL_WAIT))
             return await page.evaluate(EXTRACT_PRODUCT_JS) or {}
         finally:

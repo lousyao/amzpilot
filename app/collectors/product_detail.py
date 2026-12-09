@@ -27,7 +27,7 @@ EXTRACT_PRODUCT_JS = r"""(()=>{
     ok:false, reason:'', asin:null, title:'', brand:'', price:null, listPrice:null,
     rating:null, reviews:null, availability:null, stock:null, seller:null,
     merchant:null, image:null, brandStory:null, dateFirstAvailable:null,
-    bsr:null, variations:null, features:[], detailRows:{},
+    bsr:null, bsrRanks:[], variations:null, features:[], detailRows:{},
     sales30d:null, revenue30d:null, fbaFee:null, listedDays:null, streetDate:null
   };
 
@@ -185,8 +185,18 @@ EXTRACT_PRODUCT_JS = r"""(()=>{
     if(!k || !v) continue;
     out.detailRows[k] = v;
     if(/Best Sellers Rank/i.test(k) || /Amazon Best Sellers Rank/i.test(k)){
-      const bm = v.match(/#([\d,]+)\s+in\s+([A-Za-z &]+)/);
-      if(bm) out.bsr = parseInt(bm[1].replace(/,/g,''));
+      // 亚马逊 BSR 是两行：#2,809 in Sports & Outdoors / #22 in Camping Coolers
+      // （括号里的 See Top 100 in ... 不是排名行，忽略）
+      const ranks = [];
+      const re = /#([\d,]+)\s+in\s+([^#()]+)/g;
+      let m;
+      while((m = re.exec(v)) !== null){
+        const name = m[2].replace(/\(.*$/,'').trim();
+        if(!name) continue;
+        ranks.push({ rank: parseInt(m[1].replace(/,/g,'')), name });
+      }
+      out.bsrRanks = ranks;
+      if(ranks.length) out.bsr = ranks[0].rank;
     }
     if(/Date First Available/i.test(k)) out.dateFirstAvailable = v;
     if(/Item model number/i.test(k)) out.detailRows['Item model number'] = v;
@@ -295,12 +305,20 @@ def parse_product_payload(payload: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     if not asin:
         return {}
 
+    from app.services.sites import active_site
+
+    site_base = active_site().base_url
+
+    bsr_ranks = payload.get("bsrRanks") or []
+    root = bsr_ranks[0] if bsr_ranks else {}
+    sub = bsr_ranks[1] if len(bsr_ranks) > 1 else {}
+
     return {
         "asin": asin,
         "title": (payload.get("title") or "").strip(),
         "brand": (payload.get("brand") or "").strip(),
         "image_url": (payload.get("image") or "").strip(),
-        "product_url": f"https://www.amazon.com/dp/{asin}",
+        "product_url": f"{site_base}/dp/{asin}",
         "price": payload.get("price"),
         "list_price": payload.get("listPrice"),
         "rating": payload.get("rating"),
@@ -310,6 +328,10 @@ def parse_product_payload(payload: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "seller": (payload.get("seller") or "").strip(),
         "merchant": (payload.get("merchant") or "").strip(),
         "bsr": payload.get("bsr"),
+        "bsr_root": root.get("rank"),
+        "bsr_root_name": root.get("name") or "",
+        "bsr_sub": sub.get("rank"),
+        "bsr_sub_name": sub.get("name") or "",
         "variants": payload.get("variations"),
         "listed_days": payload.get("listedDays"),
         "street_date": (payload.get("streetDate") or "").strip(),

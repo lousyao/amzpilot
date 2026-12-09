@@ -272,6 +272,10 @@ def tree(db: Session, only_with_products: bool = False) -> List[Dict[str, Any]]:
             # 采集开关与优先级（前端菜单/采集类目页都要用）
             "enabled": bool(row.enabled),
             "prio": int(row.prio or 0),
+            # 🔴 叶子判定：已展开过（确认没有下一层）且没有子节点。
+            #    前端据此隐藏「+ 展开」按钮；未展开过的节点仍保留按钮。
+            "expanded_at": row.expanded_at.isoformat() if row.expanded_at else None,
+            "is_leaf": False,
             "children": [],
         }
 
@@ -285,6 +289,7 @@ def tree(db: Session, only_with_products: bool = False) -> List[Dict[str, Any]]:
 
     for item in node_map.values():
         item["children"].sort(key=lambda n: (n["sort"], n["name"]))
+        item["is_leaf"] = bool(item["expanded_at"]) and not item["children"]
 
     def prune(nodes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         out = []
@@ -336,14 +341,17 @@ def new_releases_url(row: CategoryTreeNode) -> str:
     # 🔴 顶层（level 0）的 node_id 就是 slug，亚马逊地址里没有再带一段 node：
     #    /gp/new-releases/electronics/ref=zg_bsnr_nav_electronics_0
     #    多写一段会 404，整条采集队列就抓不到东西。
+    from app.services.sites import active_site
+
+    base = active_site().base_url
     if node == slug:
         return (
-            f"https://www.amazon.com/gp/new-releases/{slug}"
+            f"{base}/gp/new-releases/{slug}"
             f"/ref=zg_bsnr_nav_{slug}_0"
         )
     ref_parent = f"_{parent}" if parent else ""
     return (
-        f"https://www.amazon.com/gp/new-releases/{slug}/{node}"
+        f"{base}/gp/new-releases/{slug}/{node}"
         f"/ref=zg_bsnr_nav_{slug}_{row.level}{ref_parent}"
     )
 
@@ -364,6 +372,16 @@ def collection_targets(
     rows = list(db.execute(select(CategoryTreeNode)).scalars())
     if only_enabled:
         rows = [r for r in rows if r.enabled]
+
+    # 🔴 2026-12-09 用户要求：只采「最底层」类目。
+    #    ASIN 的真实排名挂在叶子类目上，采中间层会得到重复且不精确的排名。
+    #    这里按「当前树里没有子节点」判定叶子：尚未展开的节点先按叶子处理，
+    #    等它展开出子类目后自动降级为中间层，不再作为采集目标。
+    all_rows = rows_all(db)
+    parent_ids = {r.parent_id for r in all_rows if r.parent_id}
+    rows = [r for r in rows if r.node_id not in parent_ids]
+    if not rows:
+        return []
 
     # 🔴 排序决定「全站什么时候能采完」：
     #    1) prio 越小越先（负值是用户手动置顶，一次性插队）；

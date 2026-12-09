@@ -136,6 +136,11 @@ def compute_trend(
         {
             "captured_at": s.captured_at.isoformat() if s.captured_at else None,
             "rank": s.rank,
+            # 商品页 BSR（大类/子类），由详情补全写入；老快照为 None
+            "bsr_root": getattr(s, "bsr_root", None),
+            "bsr_root_name": getattr(s, "bsr_root_name", ""),
+            "bsr_sub": getattr(s, "bsr_sub", None),
+            "bsr_sub_name": getattr(s, "bsr_sub_name", ""),
             "price": s.price,
             "rating": s.rating,
             "reviews": s.reviews,
@@ -202,6 +207,11 @@ def compute_trend(
         result["rank_best"] = min(ranks)
         result["rank_worst"] = max(ranks)
         result["last_rank"] = ranks[-1]
+    for key in ("bsr_root", "bsr_sub"):
+        vals = [getattr(s, key) for s in snapshots if getattr(s, key) is not None]
+        if vals:
+            result[f"{key}_best"] = min(vals)
+            result[f"{key}_last"] = vals[-1]
     result["observations"] = len(snapshots)
 
     # 销量变化（近30天销量的快照差值，代表增长动能）

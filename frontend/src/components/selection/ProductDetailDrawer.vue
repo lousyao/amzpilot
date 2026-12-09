@@ -24,7 +24,7 @@ const open = computed({
 const trend = ref<Record<string, any> | null>(null)
 const loading = ref(false)
 const refreshing = ref(false)
-const metric = ref<'price' | 'rank'>('price')
+const metric = ref<'price' | 'rank' | 'bsr_root' | 'bsr_sub'>('price')
 // 当前展示的商品：先用列表里的数据立刻渲染，详情接口回来再补齐原生字段
 const view = ref<ProductItem | null>(null)
 const detailError = ref('')
@@ -85,7 +85,12 @@ function buildSeries(values: Array<{ value: number | null; at: string }>, invert
 const rawPoints = computed<Array<{ value: number | null; at: string }>>(() => {
   const raw = (trend.value?.points || []) as Array<Record<string, any>>
   return raw.map(p => ({
-    value: metric.value === 'price' ? (p.price ?? null) : (p.rank ?? null),
+    value:
+      metric.value === 'price'
+        ? (p.price ?? null)
+        : metric.value === 'rank'
+          ? (p.rank ?? null)
+          : (p[metric.value] ?? null),
     at: p.captured_at || '',
   }))
 })
@@ -114,7 +119,14 @@ const displayPoints = computed<Array<{ value: number | null; at: string }>>(() =
   )
 })
 
-const series = computed(() => buildSeries(displayPoints.value, metric.value === 'rank'))
+const series = computed(() => buildSeries(displayPoints.value, metric.value !== 'price'))
+
+const hasBsrRoot = computed(() =>
+  ((trend.value?.points || []) as Array<Record<string, any>>).some(p => p.bsr_root),
+)
+const hasBsrSub = computed(() =>
+  ((trend.value?.points || []) as Array<Record<string, any>>).some(p => p.bsr_sub),
+)
 
 const hasHistory = computed(() => series.value.points.length > 0)
 
@@ -308,7 +320,8 @@ function openOnAmazon() {
 
       <div class="detail__facts">
         <div class="fact"><span>榜单排名</span><strong class="num">{{ formatNum(view.rank) }}</strong></div>
-        <div class="fact"><span>BSR</span><strong class="num">{{ formatNum(view.bsr) }}</strong></div>
+        <div class="fact"><span>大类排名</span><strong class="num">{{ formatNum(view.bsr_root || view.bsr) }}<small v-if="view.bsr_root_name"> · {{ view.bsr_root_name }}</small></strong></div>
+        <div class="fact"><span>子类排名</span><strong class="num">{{ formatNum(view.bsr_sub) }}<small v-if="view.bsr_sub_name"> · {{ view.bsr_sub_name }}</small></strong></div>
         <div class="fact"><span>月销（估）</span><strong class="num">{{ formatNum(view.sales_30d) }}</strong></div>
         <div class="fact"><span>库存</span><strong class="num">{{ stockText }}</strong></div>
         <div class="fact"><span>卖家</span><strong>{{ view.seller || view.merchant || '—' }}</strong></div>
@@ -355,7 +368,9 @@ function openOnAmazon() {
         <div class="text-body-2 font-weight-bold">历史走势</div>
         <VBtnToggle v-model="metric" density="compact" variant="text" mandatory divided>
           <VBtn value="price" size="small">价格</VBtn>
-          <VBtn value="rank" size="small">排名</VBtn>
+          <VBtn value="rank" size="small">类目排名</VBtn>
+          <VBtn v-if="hasBsrRoot" value="bsr_root" size="small">大类</VBtn>
+          <VBtn v-if="hasBsrSub" value="bsr_sub" size="small">子类</VBtn>
         </VBtnToggle>
       </div>
 

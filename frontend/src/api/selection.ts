@@ -24,6 +24,10 @@ export interface ProductItem {
   revenue_30d?: number | null
   fba_fee?: number | null
   bsr?: number | null
+  bsr_root?: number | null
+  bsr_root_name?: string
+  bsr_sub?: number | null
+  bsr_sub_name?: string
   street_date: string
   listed_days?: number | null
   seller: string
@@ -237,6 +241,9 @@ export interface CategoryTreeNode {
   enabled?: boolean
   /** 优先级，越小越先采 */
   prio?: number
+  /** 已确认没有下一层（真正的叶子类目，采集目标） */
+  is_leaf?: boolean
+  expanded_at?: string | null
   children?: CategoryTreeNode[]
 }
 
@@ -403,6 +410,11 @@ export function fetchBrowserState(): Promise<any> {
 /** 站点列表。 */
 export function fetchSites(): Promise<any[]> {
   return apiGet('/sites')
+}
+
+/** 更新站点（启用/优先级/显示名）。 */
+export function updateSite(key: string, payload: { enabled?: boolean; pri?: number; name?: string }): Promise<any> {
+  return apiPut(`/sites/${encodeURIComponent(key)}`, payload)
 }
 
 /** 站点榜单 URL。 */

@@ -48,6 +48,10 @@ class ProductOut(BaseModel):
     revenue_30d: Optional[float] = None
     fba_fee: Optional[float] = None
     bsr: Optional[int] = None
+    bsr_root: Optional[int] = None
+    bsr_root_name: str = ""
+    bsr_sub: Optional[int] = None
+    bsr_sub_name: str = ""
     street_date: Optional[str] = ""
     listed_days: Optional[int] = None
     seller: str = ""

@@ -84,6 +84,14 @@ export function getNavMenus(): NavMenu[] {
       admin: true,
     },
     {
+      title: '站点管理',
+      icon: 'mdi-earth',
+      iconColor: 'secondary',
+      to: '/sites',
+      header: '系统',
+      admin: true,
+    },
+    {
       title: '筛选规则',
       icon: 'mdi-tune-variant',
       iconColor: 'secondary',
