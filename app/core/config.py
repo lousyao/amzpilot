@@ -69,11 +69,24 @@ CONFIG_FILE = DATA_DIR / "config.json"
 # 前端静态资源目录
 # 🔴 2026-12-09：前端改用 Vue3 + Vuetify（移植自 MoviePilot），
 #    构建产物在 frontend/dist/。旧的原生 JS 版（web/）保留作为回退。
-if IS_FROZEN:
-    WEB_DIR = Path(getattr(sys, "_MEIPASS", BASE_DIR)) / "web"
-else:
-    _NEW_FRONTEND = BASE_DIR / "frontend" / "dist"
-    WEB_DIR = _NEW_FRONTEND if _NEW_FRONTEND.exists() else BASE_DIR / "web"
+#
+# 🔴 路径解析顺序很关键：运行时包（exe 下载的 AmzPilot-backend.zip）里
+#    前端在【后端包目录】下（runtime/backend/frontend/dist），
+#    不在 exe 同级。只按 BASE_DIR 找会得到不存在的目录，
+#    请求 / 时 FileResponse 找不到文件 → 500（表现为「打开站点白屏/报错」）。
+PKG_DIR = Path(__file__).resolve().parent.parent.parent
+
+WEB_DIR = BASE_DIR / "web"
+for _candidate in (
+    PKG_DIR / "frontend" / "dist",   # 运行时包 / 源码目录
+    BASE_DIR / "frontend" / "dist",  # 源码直接跑
+    PKG_DIR / "web",                 # 旧版前端（随包）
+    BASE_DIR / "web",                # 旧版前端（exe 同级）
+    Path(getattr(sys, "_MEIPASS", PKG_DIR)) / "web",  # PyInstaller
+):
+    if (_candidate / "index.html").exists():
+        WEB_DIR = _candidate
+        break
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "system": {

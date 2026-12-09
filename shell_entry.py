@@ -46,6 +46,52 @@ REPO_SLUG = "lousyao/amzpilot"
 BACKEND_ASSET = "AmzPilot-backend.zip"
 BROWSER_ASSET = "browsers.zip"
 
+
+def _asset_url(asset: str, version: str = "latest") -> str:
+    """Release 资产下载地址。
+
+    🔴 GitHub 的「最新版」别名是 ``releases/latest/download/<资产>``。
+       ``releases/download/latest/<资产>`` 会把 latest 当成 tag，
+       仓库没有这个 tag 时直接 404（2026-12-09 首次运行失败的原因）。
+    """
+    tag = (version or "latest").strip()
+    if tag.lower() == "latest":
+        return f"https://github.com/{REPO_SLUG}/releases/latest/download/{asset}"
+    return f"https://github.com/{REPO_SLUG}/releases/download/{tag}/{asset}"
+
+
+def _download_asset(asset: str, dest: Path, version: str = "latest", progress=None) -> None:
+    """下载资产；latest 404 时用 GitHub API 兜底定位真实地址。"""
+    try:
+        _download(_asset_url(asset, version), dest, progress=progress)
+    except Exception as exc:
+        if "404" not in str(exc) or version.lower() != "latest":
+            raise
+        url = _resolve_asset_url_from_api(asset)
+        if not url:
+            raise
+        _download(url, dest, progress=progress)
+
+
+def _resolve_asset_url_from_api(asset: str) -> str:
+    """用 GitHub API 查 releases/latest 里该资产的下载地址。"""
+    import json as _json
+    import urllib.request
+
+    try:
+        req = urllib.request.Request(
+            f"https://api.github.com/repos/{REPO_SLUG}/releases/latest",
+            headers={"User-Agent": "amzpilot", "Accept": "application/vnd.github+json"},
+        )
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = _json.loads(resp.read().decode())
+        for item in data.get("assets") or []:
+            if item.get("name") == asset:
+                return item.get("browser_download_url", "")
+    except Exception:
+        return ""
+    return ""
+
 # 便携版 Python（独立构建，解压即用）
 PYTHON_STANDALONE = (
     # 便携版 Python（python-build-standalone 官方发行版）。
@@ -91,15 +137,15 @@ def _download(
     tmp.replace(dest)
 
 
-def _extract_zip(zip_path: Path, target: Path) -> None:
-    """解压 zip（自动剥掉最外层目录）。"""
+def _extract_zip(zip_path: Path, target: Path, strip_root: bool = True) -> None:
+    """解压 zip（可选剥掉最外层目录）。"""
     if target.exists():
         shutil.rmtree(target, ignore_errors=True)
     target.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(zip_path) as zf:
         names = zf.namelist()
         roots = {n.split("/", 1)[0] for n in names if "/" in n}
-        strip = len(roots) == 1
+        strip = strip_root and len(roots) == 1
         for name in names:
             if strip and "/" in name:
                 name = name.split("/", 1)[1]
@@ -146,8 +192,14 @@ def runtime_status() -> Dict[str, Any]:
 def prepare_runtime(
     progress: Optional[Callable[[str, int, int], None]] = None,
     version: str = "latest",
+    force_backend: bool = False,
 ) -> List[str]:
     """准备运行环境（幂等）。
+
+    Args:
+        progress: 进度回调 ``fn(stage, done, total)``。
+        version: Release 标签；latest 表示最新版。
+        force_backend: 强制重下后端程序包（升级用，不动 Python 与内核）。
 
     Returns:
         执行步骤日志列表；出错时最后一条是错误信息。
@@ -173,16 +225,13 @@ def prepare_runtime(
         steps.append("便携版 Python 就绪")
 
         # 2) 后端程序包
-        if not _backend_entry():
-            steps.append("下载后端程序包…")
-            url = (
-                f"https://github.com/{REPO_SLUG}/releases/download/"
-                f"{version}/{BACKEND_ASSET}"
-            )
+        if force_backend or not _backend_entry():
+            steps.append("更新后端程序包…" if force_backend else "下载后端程序包…")
             be_zip = RUNTIME_DIR / BACKEND_ASSET
-            _download(
-                url,
+            _download_asset(
+                BACKEND_ASSET,
                 be_zip,
+                version,
                 progress=(lambda d, t: progress("backend", d, t)) if progress else None,
             )
             _extract_zip(be_zip, BACKEND_DIR)
@@ -195,18 +244,16 @@ def prepare_runtime(
         # 3) 浏览器内核（失败不阻塞，可用系统 Chrome）
         if not _browser_exe():
             steps.append("下载浏览器内核…")
-            url = (
-                f"https://github.com/{REPO_SLUG}/releases/download/"
-                f"{version}/{BROWSER_ASSET}"
-            )
             br_zip = RUNTIME_DIR / BROWSER_ASSET
             try:
-                _download(
-                    url,
+                _download_asset(
+                    BROWSER_ASSET,
                     br_zip,
+                    version,
                     progress=(lambda d, t: progress("browser", d, t)) if progress else None,
                 )
-                _extract_zip(br_zip, BROWSER_DIR)
+                # 🔴 内核不能剥外层目录：Playwright 按 <版本目录>/chrome-win64 定位
+                _extract_zip(br_zip, BROWSER_DIR, strip_root=False)
                 br_zip.unlink(missing_ok=True)
                 steps.append("浏览器内核就绪")
             except Exception as exc:

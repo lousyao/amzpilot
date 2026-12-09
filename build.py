@@ -211,7 +211,7 @@ def build_shell(args: argparse.Namespace) -> None:
 def build(args: argparse.Namespace) -> None:
     """执行打包。"""
     if args.backend_package:
-        make_backend_package()
+        make_backend_package(with_deps=not args.no_deps)
         return
     if args.shell:
         # 优先 .NET 瘦壳（几十 KB）；没有 SDK 时退回 PyInstaller 版
@@ -379,17 +379,21 @@ def build(args: argparse.Namespace) -> None:
     print("=" * 62)
 
 
-def make_backend_package() -> Optional[Path]:
+def make_backend_package(with_deps: bool = True) -> Optional[Path]:
     """打包后端程序包（瘦壳运行时下载的对象）。
 
-    内容：app/ + web/ + run.py + amzpilot_backend.py + requirements.txt
-    解压后直接用便携版 Python 启动即可。
+    内容：app/ + web/ + frontend/dist + run.py + amzpilot_backend.py
+          + vendor/（``pip install --target`` 的依赖）
+
+    🔴 为什么要把依赖一起打进包：
+       便携版 Python 是干净 CPython，目标机没有 fastapi / sqlalchemy / playwright。
+       只发源码的话，exe 下载完后端包一启动就是 ModuleNotFoundError，
+       「自动更新链路」等于没通。依赖随包发 → 用户机器零联网安装。
     """
     out = BASE_DIR / "AmzPilot-backend.zip"
     if out.exists():
         out.unlink(missing_ok=True)
 
-    # 🔴 前端构建产物要一起打包 —— 后端 FastAPI 直接托管 frontend/dist。
     include_dirs = ["app", "web", "frontend/dist"]
     include_files = [
         "run.py",
@@ -397,22 +401,54 @@ def make_backend_package() -> Optional[Path]:
         "requirements.txt",
     ]
 
+    staging = BUILD_DIR / "backend_pkg"
+    if staging.exists():
+        shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True, exist_ok=True)
+
     print(f"打包后端程序包 → {out.name}")
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-        for d in include_dirs:
-            base = BASE_DIR / d
-            if not base.exists():
+
+    # 1) 依赖：装进 staging/vendor
+    #    用 requirements-backend.txt —— 不含 PySide6（面板专用，后端不需要）
+    if with_deps:
+        req = BASE_DIR / "requirements-backend.txt"
+        if not req.exists():
+            raise SystemExit("缺少 requirements-backend.txt，无法打包运行依赖")
+        vendor = staging / "vendor"
+        print(f"安装后端运行依赖 → vendor/（{req.name}）")
+        run([
+            sys.executable, "-m", "pip", "install",
+            "-r", str(req),
+            "--target", str(vendor),
+            "--upgrade",
+            "--no-warn-script-location",
+            "--disable-pip-version-check",
+        ])
+
+    # 2) 源码
+    for d in include_dirs:
+        base = BASE_DIR / d
+        if not base.exists():
+            continue
+        for path in sorted(base.rglob("*")):
+            if not path.is_file():
                 continue
-            for path in sorted(base.rglob("*")):
-                if not path.is_file():
-                    continue
-                if any(x in path.parts for x in ("__pycache__", ".git")):
-                    continue
-                zf.write(path, path.relative_to(BASE_DIR))
-        for f in include_files:
-            p = BASE_DIR / f
-            if p.exists():
-                zf.write(p, f)
+            if any(x in path.parts for x in ("__pycache__", ".git")):
+                continue
+            rel = path.relative_to(base)
+            dst = staging / d / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, dst)
+    for f in include_files:
+        p = BASE_DIR / f
+        if p.exists():
+            shutil.copy2(p, staging / f)
+
+    # 3) 打 zip（以 staging 为根，保持 app/ vendor/ 等顶层结构）
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        for path in sorted(staging.rglob("*")):
+            if path.is_file():
+                zf.write(path, path.relative_to(staging))
 
     size_mb = out.stat().st_size / 1024 / 1024
     print(f"后端程序包完成（{size_mb:.1f} MB）")
@@ -552,6 +588,11 @@ if __name__ == "__main__":
         "--backend-package",
         action="store_true",
         help="只打后端程序包（瘦壳运行时下载的对象）",
+    )
+    parser.add_argument(
+        "--no-deps",
+        action="store_true",
+        help="打后端包时不安装 vendor/ 依赖（体积小，但目标机必须已有依赖）",
     )
     parser.add_argument("--onedir", action="store_true", help="目录模式（启动更快）")
     args = parser.parse_args()

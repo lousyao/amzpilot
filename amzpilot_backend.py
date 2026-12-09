@@ -49,6 +49,13 @@ def _find_program_dir() -> Path:
 
 PROGRAM_DIR = _find_program_dir()
 
+# 依赖随包分发：后端程序包里的 vendor/ 是 pip install --target 的产物。
+# 🔴 便携版 Python 是【干净】的 CPython，没有 fastapi 等第三方包。
+#    不把 vendor 加进 sys.path，启动就会 ModuleNotFoundError。
+_VENDOR = BACKEND_DIR / "vendor"
+if _VENDOR.is_dir() and str(_VENDOR) not in sys.path:
+    sys.path.insert(0, str(_VENDOR))
+
 # 把后端包目录放进 sys.path（app/ 与 run.py 都在这里）
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))

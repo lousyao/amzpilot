@@ -7,6 +7,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
@@ -30,7 +31,28 @@ namespace AmzPilot
         public const string BrowserAsset = "browsers.zip";
         public const int ApiPort = 3556;
         public const int ProxyPort = 3555;
-        public const string CurrentVersion = "1.1.0";
+
+        /// <summary>
+        /// 当前版本：取自程序集版本（csproj 的 Version，CI 用 tag 注入）。
+        /// 🔴 不要在这里写死版本号 —— 写死后每次发版都要改代码，
+        ///    而且面板显示的版本会和 Release 标签对不上。
+        /// </summary>
+        public static string CurrentVersion
+        {
+            get
+            {
+                try
+                {
+                    var v = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
+                    if (v != null && v.Major > 0)
+                    {
+                        return string.Format("{0}.{1}.{2}", v.Major, v.Minor, v.Build);
+                    }
+                }
+                catch { }
+                return "1.4.0";
+            }
+        }
 
         // 便携版 Python（独立构建，目标机无需安装 Python）
         private const string PythonUrl = Downloader.PythonUrl;
@@ -96,10 +118,86 @@ namespace AmzPilot
         // ---------------- 环境准备 ----------------
 
         /// <summary>
+        /// 资产下载地址。
+        ///
+        /// 🔴 关键：GitHub 的「最新版」别名是 ``releases/latest/download/<资产>``。
+        ///    ``releases/download/latest/<资产>`` 会把 latest 当成 tag，
+        ///    仓库没有这个 tag 时直接 404 —— 这正是 2026-12-09 首次运行
+        ///    「下载后端程序包… 环境准备失败：HTTP 404」的原因。
+        /// </summary>
+        public static string AssetUrl(string asset, string version = "latest")
+        {
+            string tag = (version ?? "").Trim();
+            if (tag.Length == 0 || string.Equals(tag, "latest", StringComparison.OrdinalIgnoreCase))
+            {
+                return string.Format(
+                    "https://github.com/{0}/releases/latest/download/{1}", RepoSlug, asset);
+            }
+            return string.Format(
+                "https://github.com/{0}/releases/download/{1}/{2}", RepoSlug, tag, asset);
+        }
+
+        /// <summary>下载 Release 资产；latest 解析失败时用 GitHub API 兜底定位真实资产地址。</summary>
+        private static void DownloadAsset(
+            string asset, string dest, string version, Action<long, long> progress)
+        {
+            string proxy = Downloader.BuildProxyUrl();
+            try
+            {
+                Downloader.DownloadFile(AssetUrl(asset, version), dest, proxy, progress);
+                return;
+            }
+            catch (Exception ex)
+            {
+                // 404 → 用 API 拿 releases/latest 的 browser_download_url 再试一次
+                if (!IsNotFound(ex)) throw;
+                string fallback = ResolveAssetUrlFromApi(asset, version);
+                if (string.IsNullOrEmpty(fallback)) throw;
+                Downloader.DownloadFile(fallback, dest, proxy, progress);
+            }
+        }
+
+        private static bool IsNotFound(Exception ex)
+        {
+            return ex is IOException
+                && ex.Message.IndexOf("404", StringComparison.Ordinal) >= 0;
+        }
+
+        /// <summary>用 GitHub API 查某个资产的真实下载地址（查不到返回 null）。</summary>
+        private static string ResolveAssetUrlFromApi(string asset, string version)
+        {
+            try
+            {
+                string api = string.Equals(version, "latest", StringComparison.OrdinalIgnoreCase)
+                    ? string.Format("https://api.github.com/repos/{0}/releases/latest", RepoSlug)
+                    : string.Format("https://api.github.com/repos/{0}/releases/tags/{1}", RepoSlug, version);
+                string json = Downloader.DownloadText(api, Downloader.BuildProxyUrl());
+                if (string.IsNullOrEmpty(json)) return null;
+
+                // assets 数组里 name 在 browser_download_url 之前，按名字定位后取地址
+                var pattern = new Regex(
+                    "\"name\"\\s*:\\s*\"" + Regex.Escape(asset) +
+                    "\".{0,400}?\"browser_download_url\"\\s*:\\s*\"([^\"]+)\"",
+                    RegexOptions.Singleline);
+                var match = pattern.Match(json);
+                return match.Success ? match.Groups[1].Value : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
         /// 准备运行环境（幂等）。返回执行步骤说明列表。
         /// </summary>
+        /// <param name="progress">进度回调 stage/done/total。</param>
+        /// <param name="force">强制重下【后端程序包】（升级用，不重下 Python/内核）。</param>
+        /// <param name="full">强制重下全部组件（Python + 后端 + 内核）。</param>
+        /// <param name="version">Release 标签；latest 表示最新版。</param>
         public static List<string> PrepareEnvironment(
-            Action<string, long, long> progress = null, bool force = false)
+            Action<string, long, long> progress = null, bool force = false, bool full = false,
+            string version = "latest")
         {
             var steps = new List<string>();
             Directory.CreateDirectory(RuntimeDir);
@@ -107,11 +205,13 @@ namespace AmzPilot
             try
             {
                 // 1) 便携版 Python
-                if (force || FindPython() == null)
+                if (full || FindPython() == null)
                 {
                     steps.Add("下载便携版 Python 运行时…");
                     var pyArchive = Path.Combine(RuntimeDir, "python.tar.gz");
-                    Downloader.DownloadFile(PythonUrl, pyArchive, Downloader.BuildProxyUrl());
+                    Downloader.DownloadFile(
+                        PythonUrl, pyArchive, Downloader.BuildProxyUrl(),
+                        progress == null ? null : (Action<long, long>)((d, t) => progress("python", d, t)));
                     steps.Add("解压便携版 Python…");
                     Downloader.ExtractTarGz(pyArchive, PythonDir, RuntimeDir);
                     SafeDelete(pyArchive);
@@ -126,11 +226,22 @@ namespace AmzPilot
                 // 2) 后端程序包
                 if (force || FindBackendEntry() == null)
                 {
-                    steps.Add("下载后端程序包…");
-                    var url = $"https://github.com/{RepoSlug}/releases/download/latest/{BackendAsset}";
+                    steps.Add(force ? "更新后端程序包…" : "下载后端程序包…");
+                    // 先清空旧目录：升级时要换成新包，留着旧文件会新旧混杂
+                    if (Directory.Exists(BackendDir))
+                    {
+                        try { Directory.Delete(BackendDir, true); }
+                        catch (Exception ex)
+                        {
+                            steps.Add("旧后端目录清理失败（服务可能仍在运行，请先停止服务）：" + ex.Message);
+                            return steps;
+                        }
+                    }
                     var beZip = Path.Combine(RuntimeDir, BackendAsset);
-                    Downloader.DownloadFile(url, beZip, Downloader.BuildProxyUrl());
-                    Downloader.ExtractZip(beZip, BackendDir);
+                    DownloadAsset(
+                        BackendAsset, beZip, version,
+                        progress == null ? null : (Action<long, long>)((d, t) => progress("backend", d, t)));
+                    Downloader.ExtractZip(beZip, BackendDir, true);
                     SafeDelete(beZip);
                     if (FindBackendEntry() == null)
                     {
@@ -141,15 +252,18 @@ namespace AmzPilot
                 steps.Add("后端程序包就绪");
 
                 // 3) 浏览器内核（失败不阻塞，可用系统 Chrome）
-                if (force || FindBrowser() == null)
+                if (full || FindBrowser() == null)
                 {
                     steps.Add("下载浏览器内核…");
-                    var url = $"https://github.com/{RepoSlug}/releases/download/latest/{BrowserAsset}";
                     var brZip = Path.Combine(RuntimeDir, BrowserAsset);
                     try
                     {
-                        Downloader.DownloadFile(url, brZip, Downloader.BuildProxyUrl());
-                        Downloader.ExtractZip(brZip, BrowserDir);
+                        DownloadAsset(
+                            BrowserAsset, brZip, version,
+                            progress == null ? null : (Action<long, long>)((d, t) => progress("browser", d, t)));
+                        // 🔴 内核【不能剥外层目录】：Playwright 靠
+                        //    PLAYWRIGHT_BROWSERS_PATH/<版本目录>/chrome-win64/chrome.exe 定位。
+                        Downloader.ExtractZip(brZip, BrowserDir, false);
                         SafeDelete(brZip);
                         steps.Add("浏览器内核就绪");
                     }
@@ -162,6 +276,35 @@ namespace AmzPilot
             catch (Exception ex)
             {
                 steps.Add("环境准备失败：" + ex.Message);
+            }
+            return steps;
+        }
+
+        /// <summary>只更新后端程序包（调用前必须先停止服务，否则文件被占用）。</summary>
+        public static List<string> UpdateBackend(string version = "latest")
+        {
+            var steps = new List<string>();
+            try
+            {
+                if (Directory.Exists(BackendDir))
+                {
+                    try { Directory.Delete(BackendDir, true); }
+                    catch (Exception ex)
+                    {
+                        steps.Add("旧后端目录清理失败（请先停止服务）：" + ex.Message);
+                        return steps;
+                    }
+                }
+                steps.Add("下载后端程序包…");
+                var beZip = Path.Combine(RuntimeDir, BackendAsset);
+                DownloadAsset(BackendAsset, beZip, version, null);
+                Downloader.ExtractZip(beZip, BackendDir, true);
+                SafeDelete(beZip);
+                steps.Add(FindBackendEntry() != null ? "后端程序包就绪" : "后端程序包解压失败");
+            }
+            catch (Exception ex)
+            {
+                steps.Add("后端更新失败：" + ex.Message);
             }
             return steps;
         }
@@ -250,6 +393,9 @@ namespace AmzPilot
             // 🔴 显式告诉后端「exe 在哪」—— 数据与日志必须放 exe 同级，
             //    不能靠目录层级猜（runtime/backend/ 向上几级很容易错）。
             psi.Environment["AMZ_SCOUT_PROGRAM_DIR"] = BaseDir;
+            // 🔴 UTF-8：Windows 控制台/文件默认 GBK，日志里中文会变成乱码。
+            psi.Environment["PYTHONUTF8"] = "1";
+            psi.Environment["PYTHONIOENCODING"] = "utf-8";
             Process.Start(psi);
         }
 
@@ -350,6 +496,31 @@ namespace AmzPilot
             }
             catch { }
             return null;
+        }
+
+        /// <summary>最新版本是否比当前版本新。</summary>
+        public static bool IsNewer(string latest, string current)
+        {
+            try
+            {
+                return new Version(NormalizeVersion(latest)) > new Version(NormalizeVersion(current));
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>把 1 / 1.2 补成 1.0.0 / 1.2.0，供 Version 比较。</summary>
+        private static string NormalizeVersion(string v)
+        {
+            string t = (v ?? "").Trim().TrimStart('v', 'V');
+            int dash = t.IndexOf('-');
+            if (dash > 0) t = t.Substring(0, dash);
+            var parts = t.Split('.');
+            if (parts.Length == 1) return t + ".0.0";
+            if (parts.Length == 2) return t + ".0";
+            return t;
         }
     }
 }

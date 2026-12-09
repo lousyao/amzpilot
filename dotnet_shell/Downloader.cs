@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
 using System.Net;
 using System.Text;
 
@@ -175,7 +176,8 @@ namespace AmzPilot
         // ==================== 下载 ====================
 
         /// <summary>下载文件到目标路径。失败抛异常（消息含 HTTP 状态码）。</summary>
-        public static void DownloadFile(string url, string destFile, string proxyUrl)
+        public static void DownloadFile(
+            string url, string destFile, string proxyUrl, Action<long, long> progress = null)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(destFile));
             using (var response = SendHttpRequest(url, proxyUrl))
@@ -184,14 +186,27 @@ namespace AmzPilot
             {
                 var buffer = new byte[262144];
                 int read;
-                long total = 0;
+                long done = 0;
+                long total = response.ContentLength;
                 while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
                 {
                     output.Write(buffer, 0, read);
-                    total += read;
+                    done += read;
+                    if (progress != null) progress(done, total);
                 }
                 output.Flush();
-                if (total == 0) throw new IOException("下载内容为空：" + url);
+                if (done == 0) throw new IOException("下载内容为空：" + url);
+            }
+        }
+
+        /// <summary>下载文本（GitHub API 等小响应）。</summary>
+        public static string DownloadText(string url, string proxyUrl)
+        {
+            using (var response = SendHttpRequest(url, proxyUrl))
+            using (var input = response.GetResponseStream())
+            using (var reader = new StreamReader(input, Encoding.UTF8))
+            {
+                return reader.ReadToEnd();
             }
         }
 
@@ -265,12 +280,45 @@ namespace AmzPilot
 
         // ==================== 解压 ====================
 
-        /// <summary>解压 zip（.NET 内置）。</summary>
-        public static void ExtractZip(string zipPath, string targetDir)
+        /// <summary>
+        /// 解压 zip（.NET 内置）。
+        ///
+        /// <paramref name="stripSingleRoot"/> = true 时，若压缩包只有一个顶层目录，
+        /// 剥掉它再解压（后端包由不同打包方式产出时结构可能是 AmzPilot/…）。
+        /// 🔴 浏览器内核【必须传 false】—— 版本目录层级是 Playwright 定位内核的依据。
+        /// </summary>
+        public static void ExtractZip(string zipPath, string targetDir, bool stripSingleRoot = false)
         {
-            if (Directory.Exists(targetDir)) Directory.Delete(targetDir, true);
+            if (Directory.Exists(targetDir))
+            {
+                try { Directory.Delete(targetDir, true); } catch { }
+            }
             Directory.CreateDirectory(targetDir);
-            ZipFile.ExtractToDirectory(zipPath, targetDir);
+
+            using (var archive = ZipFile.OpenRead(zipPath))
+            {
+                var roots = archive.Entries
+                    .Where(e => e.FullName.Contains("/"))
+                    .Select(e => e.FullName.Split('/')[0])
+                    .Distinct()
+                    .ToList();
+                bool strip = stripSingleRoot && roots.Count == 1;
+
+                foreach (var entry in archive.Entries)
+                {
+                    if (string.IsNullOrEmpty(entry.Name)) continue;   // 目录
+                    if (entry.FullName.EndsWith("/")) continue;
+
+                    string name = entry.FullName;
+                    if (strip && name.Contains("/")) name = name.Substring(name.IndexOf('/') + 1);
+                    if (string.IsNullOrEmpty(name)) continue;
+
+                    string outPath = Path.Combine(
+                        targetDir, name.Replace('/', Path.DirectorySeparatorChar));
+                    Directory.CreateDirectory(Path.GetDirectoryName(outPath));
+                    entry.ExtractToFile(outPath, true);
+                }
+            }
         }
 
         /// <summary>

@@ -20,11 +20,18 @@ from app.core.auth import decode_token
 logger = logging.getLogger("amzpilot")
 
 # 免登录路径前缀
+#
+# 🔴 status / shutdown 必须放行：
+#    exe 面板（本地控制台）用它查服务状态、停服务，它没有浏览器里的登录 cookie。
+#    这两个端点只监听 127.0.0.1，是本地控制面接口，不放行会导致
+#    面板永远显示「未连接」、点「停止服务」也失败。
 PUBLIC_PREFIXES = (
     "/login",
     "/api/v1/auth/login",
     "/api/v1/auth/setup",
     "/api/health",
+    "/api/v1/status",
+    "/api/v1/shutdown",
     "/static",
     "/favicon.ico",
 )

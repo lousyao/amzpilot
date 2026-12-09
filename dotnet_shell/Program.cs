@@ -499,14 +499,30 @@ namespace AmzPilot
                 {
                     var latest = await Runtime.FetchLatestVersion();
                     var current = Runtime.CurrentVersion;
-                    if (!string.IsNullOrEmpty(latest))
-                    {
-                        AppendLog($"[面板] 最新版本 v{latest}（当前 v{current}）—— {Runtime.ReleasePageUrl}");
-                    }
-                    else
+                    if (string.IsNullOrEmpty(latest))
                     {
                         AppendLog($"[面板] 检查更新失败（当前 v{current}）");
+                        return;
                     }
+                    AppendLog($"[面板] 最新版本 v{latest}（当前 v{current}）—— {Runtime.ReleasePageUrl}");
+                    if (!Runtime.IsNewer(latest, current))
+                    {
+                        AppendLog("[面板] 已是最新版本");
+                        return;
+                    }
+
+                    // 有新版：先停服务（否则 runtime\\backend 里的文件被 python 占用，
+                    // 删不掉也覆盖不了），再只重下后端包 —— 不动 Python 与内核。
+                    AppendLog("[面板] 发现新版本，开始更新后端程序包…");
+                    Runtime.StopBackend();
+                    System.Threading.Thread.Sleep(2000);
+                    foreach (var step in Runtime.UpdateBackend())
+                    {
+                        AppendLog("[面板] " + step);
+                    }
+                    AppendLog(Runtime.FindBackendEntry() != null
+                        ? $"[面板] 后端已更新到 v{latest}，点「启动服务」生效"
+                        : "[面板] 后端更新失败，仍使用旧版本");
                 }
                 catch (Exception ex)
                 {

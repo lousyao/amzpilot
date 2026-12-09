@@ -1,0 +1,18 @@
+# 后端运行依赖（随 AmzPilot-backend.zip 一起分发，装进 vendor/）
+#
+# 🔴 只列【后端 FastAPI 服务真正需要】的包。
+#    PySide6 / pystray / pillow 是面板依赖，后端不需要 ——
+#    装进来会让后端包白增 100MB+。
+fastapi>=0.115
+uvicorn[standard]>=0.32
+sqlalchemy>=2.0
+apscheduler>=3.10
+pydantic>=2.9
+httpx>=0.27
+websocket-client>=1.8
+bcrypt>=4.1
+jinja2>=3.1
+python-multipart>=0.0.9
+
+# 无头模式采集用的内核驱动（内核本体由 browsers.zip 提供）
+playwright>=1.48

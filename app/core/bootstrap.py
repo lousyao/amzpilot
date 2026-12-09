@@ -51,6 +51,21 @@ BACKEND_ASSET = "AmzPilot-backend.zip"
 BROWSER_ASSET = "browsers.zip"
 
 
+def asset_url(asset: str, version: str = "latest", repo_slug: str = "") -> str:
+    """Release 资产下载地址。
+
+    🔴 GitHub 的最新版别名是 ``releases/latest/download/<资产>``；
+       ``releases/download/latest/<资产>`` 会把 latest 当 tag → 404。
+    """
+    from app.services.updater import REPO_SLUG as default_slug
+
+    slug = repo_slug or default_slug
+    tag = (version or "latest").strip()
+    if tag.lower() == "latest":
+        return f"https://github.com/{slug}/releases/latest/download/{asset}"
+    return f"https://github.com/{slug}/releases/download/{tag}/{asset}"
+
+
 @dataclass
 class PrepareResult:
     """环境准备结果。"""
@@ -202,10 +217,7 @@ def prepare(
         # ---- 2. 后端程序包 ----
         if not backend_entry():
             result.steps.append("下载后端程序包…")
-            url = (
-                f"https://github.com/{repo_slug}/releases/download/"
-                f"{version}/{BACKEND_ASSET}"
-            )
+            url = asset_url(BACKEND_ASSET, version, repo_slug)
             be_zip = RUNTIME_DIR / BACKEND_ASSET
             _download(
                 url,
@@ -221,10 +233,7 @@ def prepare(
         # ---- 3. 浏览器内核 ----
         if not skip_browser and not any(BROWSER_DIR.rglob("chrome.exe")):
             result.steps.append("下载浏览器内核…")
-            url = (
-                f"https://github.com/{repo_slug}/releases/download/"
-                f"{version}/{BROWSER_ASSET}"
-            )
+            url = asset_url(BROWSER_ASSET, version, repo_slug)
             br_zip = RUNTIME_DIR / BROWSER_ASSET
             try:
                 _download(

@@ -69,9 +69,16 @@ jobs:
       - name: 编译 .NET 瘦壳
         # net48：.NET Framework 4.8 是 Windows 10/11 自带的，
         # 编译出的 exe 不含运行时（几十 KB），目标机零依赖。
-        run: dotnet publish dotnet_shell\AmzPilot.csproj -c Release -o dist_shell
+        # 版本号从 tag 注入（v1.4.0 → 1.4.0），面板「检查更新」靠它比对。
+        shell: pwsh
+        run: |
+          $ver = "${{ github.ref_name }}".TrimStart('v','V')
+          if (-not $ver) { $ver = "0.0.0" }
+          dotnet publish dotnet_shell\AmzPilot.csproj -c Release -o dist_shell -p:Version=$ver
 
       - name: 打包后端程序包
+        # 🔴 这一步会把 requirements-backend.txt 的依赖装进 vendor/ 一起打进去，
+        #    便携版 Python 在用户机器上零联网安装即可启动后端。
         run: python build.py --backend-package
 
       - name: 下载浏览器内核
