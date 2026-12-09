@@ -68,6 +68,14 @@ export function getNavMenus(): NavMenu[] {
       admin: false,
     },
     {
+      title: '采购价匹配',
+      icon: 'mdi-truck-delivery',
+      iconColor: 'success',
+      to: '/procurement',
+      header: '组织',
+      admin: false,
+    },
+    {
       title: '采集类目',
       icon: 'mdi-format-list-checks',
       iconColor: 'secondary',

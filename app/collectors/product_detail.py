@@ -197,6 +197,60 @@ EXTRACT_PRODUCT_JS = r"""(()=>{
   );
   if(swatches.length) out.variations = swatches.length;
 
+  // ---- 详情 bullet 列表（新版详情页大量字段只在这里，不是表格）----
+  //      结构：<li><span class="a-text-bold">Brand: </span><span>ENGEL</span></li>
+  const bulletLis = document.querySelectorAll('#detailBullets_feature_div li');
+  for(const li of bulletLis){
+    const bold = li.querySelector('.a-text-bold');
+    if(!bold) continue;
+    const k = (bold.textContent||'').trim().replace(/[:\s\u200e\u200f]+$/g,'');
+    let v = (li.textContent||'').replace(bold.textContent||'', '').trim().replace(/\s+/g,' ');
+    if(!k || !v) continue;
+    if(!out.detailRows[k]) out.detailRows[k] = v.slice(0,300);
+  }
+
+  // ---- 包装尺寸 / 重量（FBA 计费用「Package Dimensions」，不是本体尺寸）----
+  const dfaKey = Object.keys(out.detailRows).find(k => /Date First Available/i.test(k));
+  if(dfaKey){
+    const dv = String(out.detailRows[dfaKey]);
+    if(/[A-Za-z]{3,}\s+\d{1,2},?\s*\d{4}|\d{4}[-\/]\d{1,2}/.test(dv)) out.dateFirstAvailable = dv;
+  }
+  const dimKey = Object.keys(out.detailRows).find(k => /Package Dimensions/i.test(k))
+              || Object.keys(out.detailRows).find(k => /Product Dimensions/i.test(k));
+  let dimText = dimKey ? String(out.detailRows[dimKey]) : '';
+  // 「Product Dimensions: Product Dimensions」这种只有标题没有数值的行要跳过
+  if(!dimText || dimText === dimKey){
+    const altKey = Object.keys(out.detailRows).find(
+      k => /Dimensions/i.test(k) && !/Product Dimensions/i.test(k)
+    );
+    if(altKey) dimText = String(out.detailRows[altKey]);
+  }
+  if(dimText){
+    const dm = dimText.match(
+      /([\d.]+)\s*(?:"|inches|inch|in\b|cm)?\s*[A-Z]?\s*[x×]\s*([\d.]+)\s*(?:"|inches|inch|in\b|cm)?\s*[A-Z]?\s*[x×]\s*([\d.]+)\s*(inches|inch|in\b|cm|centimeters|\")?/i
+    );
+    if(dm){
+      let l = parseFloat(dm[1]), w = parseFloat(dm[2]), h = parseFloat(dm[3]);
+      if(/cm|centimeter/i.test(dm[4] || '')){ l /= 2.54; w /= 2.54; h /= 2.54; }
+      out.packageLength = Math.round(l * 100) / 100;
+      out.packageWidth = Math.round(w * 100) / 100;
+      out.packageHeight = Math.round(h * 100) / 100;
+      out.packageFrom = dimKey || 'fallback';
+    }
+  }
+  const weightKey = Object.keys(out.detailRows).find(k => /Item Weight|Package Weight/i.test(k));
+  if(weightKey){
+    const wm = String(out.detailRows[weightKey]).match(/([\d.]+)\s*(pounds|pound|lbs|lb|ounces|ounce|oz|kilograms|kg|grams|g)\b/i);
+    if(wm){
+      let n = parseFloat(wm[1]);
+      const u = wm[2].toLowerCase();
+      if(u.startsWith('ounce') || u === 'oz') n /= 16;
+      else if(u.startsWith('kilogram') || u === 'kg') n *= 2.20462;
+      else if(u.startsWith('gram') || u === 'g') n /= 453.592;
+      out.packageWeightLb = Math.round(n * 100) / 100;
+    }
+  }
+
   // ---- 卖点（bullet）----
   const bullets = document.querySelectorAll('#feature-bullets li span.a-list-item');
   for(const b of bullets){
@@ -263,6 +317,10 @@ def parse_product_payload(payload: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "sales_30d": payload.get("sales30d"),
         "revenue_30d": payload.get("revenue30d"),
         "fba_fee": payload.get("fbaFee"),
+        "package_length_in": payload.get("packageLength"),
+        "package_width_in": payload.get("packageWidth"),
+        "package_height_in": payload.get("packageHeight"),
+        "package_weight_lb": payload.get("packageWeightLb"),
         "features": payload.get("features") or [],
         "detail_rows": payload.get("detailRows") or {},
     }

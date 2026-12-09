@@ -31,6 +31,8 @@ PAGES = [
     ("选品库", "/watchlist", "选品库"),
     ("浏览商品", "/browser", "浏览商品"),
     ("FBA 成本计算", "/fba", "FBA 配送费"),
+    ("采购价匹配", "/procurement", "最优候选"),
+    ("采购价匹配", "/procurement", "最优候选"),
     ("FBA 成本计算", "/fba", "FBA 配送费"),
     ("采集类目", "/categories", "采集类目"),
     ("筛选规则", "/rules", "筛选规则"),

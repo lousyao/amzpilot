@@ -13,6 +13,8 @@ import {
   fetchRankings,
   fetchSites,
   fetchStats,
+  fetchEnrichStatus,
+  startProductEnrich,
   prioritizeCategoryTarget,
   type CategoryTreeNode,
   type ProductItem,
@@ -45,6 +47,26 @@ const detailOpen = ref(false)
 const detailItem = ref<ProductItem | null>(null)
 // 「优先采集类目」按钮的瞬时状态
 const prioritizing = ref(false)
+
+// 详情补全（品牌 / BSR / 包装尺寸）：后台慢速补，页面显示进度
+const enrichStatus = ref<Record<string, any>>({})
+let enrichTimer: ReturnType<typeof setInterval> | null = null
+
+async function loadEnrichStatus() {
+  try {
+    enrichStatus.value = (await fetchEnrichStatus()) || {}
+  } catch { /* 忽略 */ }
+}
+
+async function startEnrich() {
+  try {
+    await startProductEnrich(60)
+    await loadEnrichStatus()
+    notify('开始补全商品详情（每 5-9 秒一个，自动避开采集时段）')
+  } catch (error: any) {
+    notify(error?.message || '启动失败')
+  }
+}
 
 /** 选中类目的名称与祖先路径（面包屑） */
 const selectedPath = computed<string[]>(() => {
@@ -174,6 +196,12 @@ onMounted(async () => {
   try {
     stats.value = (await fetchStats()) || {}
   } catch { /* 忽略 */ }
+  await loadEnrichStatus()
+  enrichTimer = setInterval(loadEnrichStatus, 5000)
+})
+
+onBeforeUnmount(() => {
+  if (enrichTimer) clearInterval(enrichTimer)
 })
 
 function formatPrice(value?: number | null) {
@@ -216,6 +244,17 @@ function formatPrice(value?: number | null) {
         </p>
       </div>
       <div class="d-flex ga-2 align-center">
+        <VBtn
+          size="small"
+          variant="tonal"
+          color="secondary"
+          prepend-icon="mdi-text-box-search-outline"
+          :loading="enrichStatus.running"
+          :disabled="enrichStatus.running"
+          @click="startEnrich"
+        >
+          {{ enrichStatus.running ? `补详情 ${enrichStatus.done}/${enrichStatus.total}` : '补全商品详情' }}
+        </VBtn>
         <VSelect
           v-model="currentSite"
           :items="sites.map((s: any) => ({ title: s.name, value: s.key }))"

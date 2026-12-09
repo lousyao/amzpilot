@@ -63,6 +63,11 @@ class ProductOut(BaseModel):
     merchant: str = ""
     date_first_available: str = ""
     browsed_at: Optional[datetime] = None
+    detail_at: Optional[datetime] = None
+    package_length_in: Optional[float] = None
+    package_width_in: Optional[float] = None
+    package_height_in: Optional[float] = None
+    package_weight_lb: Optional[float] = None
     # ---- 数据库历史派生的指标（2026-12-08 新增）----
     # 🔴 销量展示来自数据库历史序列，不是单次抓取值：
     #    est_sales_30d 为估算值（插件缺失时按评论增速反推），

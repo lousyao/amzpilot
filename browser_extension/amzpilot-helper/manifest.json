@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "AmzPilot Helper",
+  "version": "0.1.0",
+  "description": "把亚马逊商品页数据（含第三方面板字段）回传本地 AmzPilot",
+  "permissions": ["storage"],
+  "host_permissions": [
+    "https://www.amazon.com/*",
+    "http://127.0.0.1:3556/*",
+    "http://localhost:3556/*"
+  ],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_title": "AmzPilot Helper", "default_popup": "popup.html" },
+  "content_scripts": [
+    {
+      "matches": ["https://www.amazon.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

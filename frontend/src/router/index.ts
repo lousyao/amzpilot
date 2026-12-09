@@ -55,6 +55,11 @@ const router = createRouter({
           meta: { requiresAuth: true },
         },
         {
+          path: '/procurement',
+          component: () => import('../pages/procurement.vue'),
+          meta: { requiresAuth: true },
+        },
+        {
           path: '/browser',
           component: () => import('../pages/browser.vue'),
           meta: { requiresAuth: true },

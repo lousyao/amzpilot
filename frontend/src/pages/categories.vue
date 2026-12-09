@@ -11,10 +11,12 @@
 import {
   batchToggleCategoryTargets,
   collectCategoryTree,
+  expandDeepCategoryTree,
   fetchCategoryChildren,
   fetchCategoryTree,
   fetchCategoryTreeStatus,
   fetchCollectionTargets,
+  fetchExpandStatus,
   fetchSystem,
   prioritizeCategoryTarget,
   type CategoryTreeNode,
@@ -54,6 +56,33 @@ async function collectTree() {
     console.error('[categories] 采集类目树失败', error)
     notify(error?.message || '采集失败')
   }
+}
+
+// ---------------- 深层类目展开（增量） ----------------
+const expandStatus = ref<Record<string, any>>({})
+let expandTimer: ReturnType<typeof setInterval> | null = null
+
+async function loadExpandStatus() {
+  try {
+    expandStatus.value = (await fetchExpandStatus()) || {}
+  } catch { /* 忽略 */ }
+}
+
+async function expandDeep() {
+  try {
+    await expandDeepCategoryTree(120, 8)
+    await loadExpandStatus()
+    notify('深层展开已开始，会自动跳过正在采集的时段')
+  } catch (error: any) {
+    console.error('[categories] 展开深层类目失败', error)
+    notify(error?.message || '启动失败')
+  }
+}
+
+function fmtEta(seconds?: number | null) {
+  if (!seconds || seconds <= 0) return ''
+  const m = Math.round(seconds / 60)
+  return m >= 60 ? `${Math.floor(m / 60)} 小时 ${m % 60} 分` : `${m} 分钟`
 }
 
 async function loadSystem() {
@@ -251,12 +280,14 @@ async function expandNode(id: string) {
 
 onMounted(async () => {
   loading.value = true
-  await Promise.all([loadTargets(), loadTree(), loadTreeStatus(), loadSystem()])
+  await Promise.all([loadTargets(), loadTree(), loadTreeStatus(), loadSystem(), loadExpandStatus()])
   loading.value = false
   treeTimer = setInterval(loadTreeStatus, 3000)
+  expandTimer = setInterval(loadExpandStatus, 5000)
 })
 onBeforeUnmount(() => {
   if (treeTimer) clearInterval(treeTimer)
+  if (expandTimer) clearInterval(expandTimer)
 })
 </script>
 
@@ -313,6 +344,45 @@ onBeforeUnmount(() => {
         <VChip v-if="treeStatus.error" size="small" color="error" variant="tonal">{{ treeStatus.error }}</VChip>
         <span class="text-caption text-medium-emphasis">深层类目可在树里点「+」按需展开，不用整站重采</span>
       </VCardText>
+
+      <!-- 深层补全：全站几千节点，后台按浅→深增量展开，随时可续 -->
+      <VDivider />
+      <VCardText class="d-flex align-center ga-3 flex-wrap py-3">
+        <VIcon icon="mdi-file-tree-outline" />
+        <div class="text-body-2">
+          深层补全：已展开 {{ expandStatus.expanded ?? 0 }} / {{ expandStatus.nodes ?? allNodes.length }} 节点
+          <template v-if="expandStatus.pending"> · 待展开 {{ expandStatus.pending }}</template>
+          <template v-if="expandStatus.max_level != null"> · 最深 {{ expandStatus.max_level }} 层</template>
+        </div>
+        <VBtn
+          size="small"
+          color="secondary"
+          variant="flat"
+          prepend-icon="mdi-arrow-expand-down"
+          :loading="expandStatus.running"
+          :disabled="expandStatus.running"
+          @click="expandDeep"
+        >
+          {{ expandStatus.running ? '展开中…' : '补全深层类目' }}
+        </VBtn>
+        <template v-if="expandStatus.running">
+          <span class="text-caption">
+            {{ expandStatus.done }} / {{ expandStatus.total }} · 新增 {{ expandStatus.added }} 子类目
+            <template v-if="expandStatus.current"> · 正在 {{ expandStatus.current }}</template>
+            <template v-if="expandStatus.eta_seconds"> · 预计还需 {{ fmtEta(expandStatus.eta_seconds) }}</template>
+          </span>
+        </template>
+        <span v-else-if="expandStatus.finished_at" class="text-caption text-medium-emphasis">
+          上次完成 {{ new Date(expandStatus.finished_at).toLocaleString('zh-CN', { hour12: false }) }}
+        </span>
+        <span v-if="expandStatus.last_error" class="text-caption text-error">{{ expandStatus.last_error }}</span>
+      </VCardText>
+      <VProgressLinear
+        v-if="expandStatus.running && expandStatus.total"
+        :model-value="(expandStatus.done / expandStatus.total) * 100"
+        color="secondary"
+        height="3"
+      />
     </VCard>
 
     <VTabs v-model="tab" class="mb-3">

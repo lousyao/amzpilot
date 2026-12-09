@@ -180,6 +180,30 @@ def compute_trend(
     if len(prices) >= 2:
         result["price_delta"] = round(prices[-1] - prices[0], 2)
 
+    # 每日数据统计口径：窗口、价格区间、排名最好——都由快照序列算，
+    # 不依赖任何浏览器插件（插件缺失时也能给出可信的区间与变化）。
+    if snapshots:
+        first, last = snapshots[0].captured_at, snapshots[-1].captured_at
+        if first and last:
+            result["window_days"] = max(1, int((last - first).total_seconds() / 86400) + 1)
+            result["first_at"] = first.isoformat()
+            result["last_at"] = last.isoformat()
+    if prices:
+        # 与详情抽屉一致：用「中位数 3 倍带」剔除异常价（套餐价/加购价误抓）
+        ordered = sorted(prices)
+        median = ordered[len(ordered) // 2]
+        clean = [p for p in prices if median / 3 <= p <= median * 3] or prices
+        result["price_min"] = round(min(clean), 2)
+        result["price_max"] = round(max(clean), 2)
+        result["price_avg"] = round(sum(clean) / len(clean), 2)
+        result["last_price"] = round(prices[-1], 2)
+    ranks = [s.rank for s in snapshots if s.rank is not None]
+    if ranks:
+        result["rank_best"] = min(ranks)
+        result["rank_worst"] = max(ranks)
+        result["last_rank"] = ranks[-1]
+    result["observations"] = len(snapshots)
+
     # 销量变化（近30天销量的快照差值，代表增长动能）
     sales = [s.sales_30d for s in snapshots if s.sales_30d is not None]
     if len(sales) >= 2:

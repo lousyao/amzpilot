@@ -17,11 +17,12 @@ import threading
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from app.collectors.category_tree import CategoryTreeCollector, TreeNode, collect_category_tree
 from app.core.database import session_scope
+from app.core.shutdown import is_stopping
 from app.models import CategoryTreeNode, Product
 
 logger = logging.getLogger("amzpilot")
@@ -557,6 +558,274 @@ def bump_priority(db: Session, node_id: str) -> Optional[CategoryTreeNode]:
     row.updated_at = datetime.now()
     db.flush()
     return row
+
+
+# ---------------------------------------------------------------- 深层展开（后台增量）
+#
+# 🔴 为什么不一次抓完整棵树：
+#    亚马逊全站类目树是 2000~3000 节点，每节点一页、每页 10 秒起步，
+#    一次抓完要 8 小时以上，中途必被风控；而且用户只需要「当前要看的
+#    那条路径」先完整。
+#    所以做成【增量任务】：每次只展开 limit 个「还没展开过」的节点，
+#    从浅到深排队，随时可停、可续，进度落库（expanded_at）。
+
+EXPAND_DEFAULT_MAX_DEPTH = 8
+EXPAND_DEFAULT_LIMIT = 120
+EXPAND_WAIT = (6.0, 11.0)  # 每页等待区间（秒）：比采集慢一点，避免触发验证码
+
+_expand_state: Dict[str, Any] = {
+    "running": False,
+    "started_at": None,
+    "finished_at": None,
+    "total": 0,
+    "done": 0,
+    "added": 0,
+    "current": "",
+    "current_node": "",
+    "errors": [],
+    "last_error": None,
+    "max_depth": EXPAND_DEFAULT_MAX_DEPTH,
+    "eta_seconds": None,
+    "progress": [],
+}
+
+
+def expand_status() -> Dict[str, Any]:
+    """深层展开任务状态（含剩余待展开节点数）。"""
+    out = dict(_expand_state)
+    out["errors"] = list(_expand_state["errors"])[-20:]
+    with session_scope() as db:
+        out["pending"] = _pending_expand_count(db, int(out.get("max_depth") or EXPAND_DEFAULT_MAX_DEPTH))
+        out["expanded"] = db.execute(
+            select(func.count()).select_from(CategoryTreeNode).where(CategoryTreeNode.expanded_at.is_not(None))
+        ).scalar_one()
+        out["nodes"] = db.execute(select(func.count()).select_from(CategoryTreeNode)).scalar_one()
+        out["max_level"] = db.execute(select(func.max(CategoryTreeNode.level))).scalar_one()
+    return out
+
+
+def _pending_expand_count(db: Session, max_depth: int) -> int:
+    return db.execute(
+        select(func.count())
+        .select_from(CategoryTreeNode)
+        .where(
+            CategoryTreeNode.expanded_at.is_(None),
+            CategoryTreeNode.level < max_depth,
+        )
+    ).scalar_one()
+
+
+def _expand_node_url(row: CategoryTreeNode) -> str:
+    """类目树的 Best Sellers 地址。
+
+    库里有 url 用库里的；没有就按 ``/gp/bestsellers/<slug>/<node>`` 拼。
+    顶层节点没有 node id（ID 就是 slug），用 ``/gp/bestsellers/<slug>``。
+    """
+    from app.collectors.category_tree import AMAZON_BASE
+
+    if row.url:
+        return row.url
+    slug = row.slug or (row.node_id if row.level == 0 else "")
+    if row.level == 0 or not row.node_id.isdigit():
+        return f"{AMAZON_BASE}/gp/bestsellers/{slug}"
+    return f"{AMAZON_BASE}/gp/bestsellers/{slug}/{row.node_id}"
+
+
+def expand_deep_async(limit: int = EXPAND_DEFAULT_LIMIT, max_depth: int = EXPAND_DEFAULT_MAX_DEPTH) -> bool:
+    """后台启动「深层类目展开」任务。已在运行返回 False。"""
+    if _expand_state["running"]:
+        return False
+    _expand_state.update(
+        running=True,
+        started_at=datetime.now().isoformat(),
+        finished_at=None,
+        total=0,
+        done=0,
+        added=0,
+        current="",
+        current_node="",
+        errors=[],
+        last_error=None,
+        max_depth=max_depth,
+        eta_seconds=None,
+        progress=[],
+    )
+    threading.Thread(
+        target=_expand_worker,
+        args=(max(1, limit), max(1, max_depth)),
+        daemon=True,
+        name="category-tree-expand",
+    ).start()
+    return True
+
+
+def _expand_worker(limit: int, max_depth: int) -> None:
+    import asyncio
+    import random
+
+    from app.collectors.category_tree import CategoryTreeCollector, TreeNode as CollectorNode
+    from app.core.antiban import BudgetExceeded, guard
+
+    try:
+        with session_scope() as db:
+            candidates = _expand_candidates(db, max_depth, limit)
+        _expand_state["total"] = len(candidates)
+        if not candidates:
+            _ex_progress("没有需要展开的类目")
+            return
+
+        collector = CategoryTreeCollector(max_depth=max_depth, max_nodes=max(200, limit * 6))
+        if not collector.runtime.ensure_browser():
+            raise RuntimeError("浏览器不可用")
+        page = collector._new_page()
+
+        async def fetch_page(url: str) -> str:
+            guard.check_budget()
+            guard.consume(1)
+            if guard.in_cooldown():
+                raise RuntimeError("COOLDOWN")
+            await page.goto(url, wait_until="domcontentloaded", timeout=60000)
+            await asyncio.sleep(random.uniform(*EXPAND_WAIT))
+            html = await page.content()
+            lowered = html.lower()
+            if "captcha" in lowered or "robot check" in lowered or "automated access" in lowered:
+                guard.trigger_cooldown("类目深层展开命中验证码")
+                raise RuntimeError("CAPTCHA")
+            return html
+
+        from app.services import scheduler as _scheduler_mod
+
+        scheduler_obj = getattr(_scheduler_mod, "scheduler", None)
+        while not is_stopping():
+            with session_scope() as db:
+                row = _next_expand_node(db, max_depth)
+            if row is None:
+                break
+            # 采集任务在跑时先让路：两个浏览器实例同时访问亚马逊最容易被风控
+            while scheduler_obj is not None and scheduler_obj.is_running and not is_stopping():
+                _expand_state["current"] = f"等待采集任务结束后继续（{row.name}）"
+                _sleep(15)
+
+            _expand_state["current"] = row.name
+            _expand_state["current_node"] = row.node_id
+            parent = CollectorNode(
+                node_id=row.node_id,
+                name=row.name,
+                parent_id=row.parent_id,
+                level=row.level,
+                url=_expand_node_url(row),
+                slug=row.slug or "",
+            )
+            url = parent.url
+
+            try:
+                async def task() -> List:
+                    html = await fetch_page(url)
+                    return collector._parse_children(html, parent)
+
+                from app.core.page_lock import page_lock
+
+                with page_lock:
+                    children = collector.runtime.submit(task, timeout=300)
+                for i, child in enumerate(children):
+                    child.parent_id = row.node_id
+                    child.level = row.level + 1
+                    child.sort = i
+                added = save_nodes(children) if children else 0
+                with session_scope() as db:
+                    db.execute(
+                        update(CategoryTreeNode)
+                        .where(CategoryTreeNode.node_id == row.node_id)
+                        .values(expanded_at=datetime.now(), updated_at=datetime.now())
+                    )
+                _expand_state["added"] += added
+                _expand_state["done"] += 1
+                _ex_progress(
+                    "%s → %d 个子类目（新增 %d，累计展开 %d/%d）"
+                    % (row.name, len(children), added, _expand_state["done"], _expand_state["total"])
+                )
+            except BudgetExceeded as exc:
+                _expand_state["last_error"] = str(exc)
+                _ex_progress("预算用尽，任务暂停：%s" % exc)
+                break
+            except RuntimeError as exc:
+                if "CAPTCHA" in str(exc) or "COOLDOWN" in str(exc):
+                    _expand_state["last_error"] = "触发验证码，任务暂停"
+                    _ex_progress("触发验证码/冷却，任务暂停")
+                    break
+                _record_expand_error(row, exc)
+            except Exception as exc:  # noqa: BLE001
+                _record_expand_error(row, exc)
+
+            if _expand_state["total"]:
+                avg = (datetime.now() - datetime.fromisoformat(_expand_state["started_at"])).total_seconds() / max(1, _expand_state["done"])
+                left = _expand_state["total"] - _expand_state["done"]
+                _expand_state["eta_seconds"] = int(avg * left)
+
+            _sleep(random.uniform(4, 8))
+
+        try:
+            page.close()
+        except Exception:  # noqa: BLE001
+            pass
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("[tree] 深层展开失败")
+        _expand_state["last_error"] = str(exc)
+        _ex_progress("失败：%s" % exc)
+    finally:
+        _expand_state["running"] = False
+        _expand_state["current"] = ""
+        _expand_state["finished_at"] = datetime.now().isoformat()
+
+
+def _expand_candidates(db: Session, max_depth: int, limit: int) -> List[str]:
+    """取一批待展开节点 ID：浅层优先 → 有商品的优先 → 名称稳定排序。"""
+    rows = db.execute(
+        select(CategoryTreeNode.node_id)
+        .where(CategoryTreeNode.expanded_at.is_(None), CategoryTreeNode.level < max_depth)
+        .order_by(
+            CategoryTreeNode.level.asc(),
+            CategoryTreeNode.product_count.desc().nullslast(),
+            CategoryTreeNode.sort.asc(),
+            CategoryTreeNode.name.asc(),
+        )
+        .limit(limit)
+    ).scalars().all()
+    return list(rows)
+
+
+def _next_expand_node(db: Session, max_depth: int) -> Optional[CategoryTreeNode]:
+    """每次只取一个：边展开边有新增节点，队列自然往深处走。"""
+    ids = _expand_candidates(db, max_depth, 1)
+    if not ids:
+        return None
+    return db.execute(
+        select(CategoryTreeNode).where(CategoryTreeNode.node_id == ids[0])
+    ).scalar_one_or_none()
+
+
+def _record_expand_error(row: CategoryTreeNode, exc: Exception) -> None:
+    msg = f"{row.name}: {exc}"
+    _expand_state["errors"].append(msg)
+    _expand_state["errors"] = _expand_state["errors"][-20:]
+    logger.warning("[tree] 展开 %s 失败：%s", row.name, exc)
+    _ex_progress("展开失败 %s：%s" % (row.name, exc))
+    # 失败不标记 expanded_at → 下次任务会重试；连续失败过多的节点后续可人工跳过
+
+
+def _sleep(seconds: float) -> None:
+    import time
+
+    for _ in range(int(max(1, seconds))):
+        if is_stopping():
+            return
+        time.sleep(1)
+
+
+def _ex_progress(message: str) -> None:
+    _expand_state["progress"] = (_expand_state.get("progress") or [])[-99:] + [message]
+    logger.info("[tree] %s", message)
+
 
 
 def count(db: Session) -> int:

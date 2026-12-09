@@ -39,6 +39,12 @@ export interface ProductItem {
   merchant: string
   date_first_available: string
   browsed_at?: string | null
+  // 详情补全：原生字段（不依赖插件）
+  detail_at?: string | null
+  package_length_in?: number | null
+  package_width_in?: number | null
+  package_height_in?: number | null
+  package_weight_lb?: number | null
   // 数据库历史派生指标
   est_sales_30d?: number | null
   sales_source: string
@@ -307,6 +313,31 @@ export function fetchCategoryTreeStatus(): Promise<Record<string, any>> {
 export function collectCategoryTree(depth = 2, force = false): Promise<any> {
   // 🔴 apiPost 只接 (url, payload)，查询串必须拼在 URL 上（与 triggerRun 同理）
   return apiPost(`/categories/tree/collect?depth=${depth}&force=${force ? 'true' : 'false'}`, {})
+}
+
+/** 后台增量展开类目树深层节点。 */
+export function expandDeepCategoryTree(limit = 120, maxDepth = 8): Promise<any> {
+  return apiPost(`/categories/tree/expand-deep?limit=${limit}&max_depth=${maxDepth}`, {})
+}
+
+/** 深层展开任务状态（剩余节点数 / 进度 / 预计时间）。 */
+export function fetchExpandStatus(): Promise<Record<string, any>> {
+  return apiGet('/categories/tree/expand-status')
+}
+
+/** 详情补全状态（待补数量 / 覆盖率）。 */
+export function fetchEnrichStatus(): Promise<Record<string, any>> {
+  return apiGet('/products/enrich/status')
+}
+
+/** 后台补全商品详情（品牌 / BSR / 包装尺寸）。 */
+export function startProductEnrich(limit = 60): Promise<any> {
+  return apiPost(`/products/enrich?limit=${limit}`, {})
+}
+
+/** 同步刷新单个商品详情（抽屉按钮用）。 */
+export function refreshProduct(asin: string): Promise<any> {
+  return apiPost(`/products/${encodeURIComponent(asin)}/refresh`, {})
 }
 
 /** 筛选规则。 */

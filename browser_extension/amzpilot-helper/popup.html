@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      body { font: 13px/1.5 system-ui, sans-serif; width: 300px; padding: 12px; }
+      h1 { font-size: 14px; margin: 0 0 8px; }
+      input { width: 100%; box-sizing: border-box; padding: 6px; margin-bottom: 8px; }
+      button { padding: 6px 10px; cursor: pointer; }
+      .hint { color: #666; font-size: 12px; }
+      .ok { color: #0a7f36; }
+      .err { color: #b3261e; }
+    </style>
+  </head>
+  <body>
+    <h1>AmzPilot Helper</h1>
+    <div class="hint">粘贴 AmzPilot 登录 token（POST /api/v1/auth/login 返回的 data.token）</div>
+    <input id="token" type="password" placeholder="Bearer token" />
+    <button id="save">保存</button>
+    <div id="msg" class="hint"></div>
+    <script src="popup.js"></script>
+  </body>
+</html>

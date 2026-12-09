@@ -125,6 +125,29 @@ def collect_category_tree(
     return ApiResponse(success=True, message=f"类目树采集已启动（展开 {depth} 层）")
 
 
+@router.get("/categories/tree/expand-status")
+def get_expand_status() -> Dict[str, Any]:
+    """深层类目展开任务状态：已展开多少、还剩多少、进度与预计时间。"""
+    return tree_service.expand_status()
+
+
+@router.post("/categories/tree/expand-deep")
+def expand_deep_category_tree(limit: int = 120, max_depth: int = 8) -> ApiResponse:
+    """后台增量展开类目树深层节点。
+
+    Args:
+        limit: 本次最多展开多少个「还没展开过」的节点（每节点约 10 秒）。
+        max_depth: 展开到第几层（默认 8，覆盖亚马逊最深路径）。
+    """
+    started = tree_service.expand_deep_async(limit=limit, max_depth=max_depth)
+    if not started:
+        raise HTTPException(status_code=409, detail="深层展开任务正在进行中")
+    return ApiResponse(
+        success=True,
+        message=f"深层展开已启动（本次最多 {limit} 个节点，深度 {max_depth}）",
+    )
+
+
 @router.get("/categories/tree/targets")
 def get_collection_targets(
     limit: int = 200,

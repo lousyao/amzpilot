@@ -79,6 +79,10 @@ class CategoryTreeNode(Base):
     prio: Mapped[int] = mapped_column(Integer, default=0, index=True)
     # 上次真正抓过这个类目的时间：采集队列靠它轮转，避免每轮都从头抓同样的类目
     last_collected_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # 该类目是否已经向下展开过一层（空值 = 还没抓过子类目）。
+    # 🔴 类目树全站有几千节点，不能一次抓完：后台任务按这个字段增量展开，
+    #    抓到 0 个子类目也算「展开过」（叶子节点），避免反复回访。
+    expanded_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
 
 
@@ -142,6 +146,8 @@ class Product(Base):
     browsed_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime, nullable=True, index=True
     )
+    # 最近一次详情页补采尝试（无论成功失败），避免失败商品每轮重试占额度
+    detail_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True, index=True)
 
     # 运营状态：new=首次发现 shortlisted=已优选 rejected=已排除
     status: Mapped[str] = mapped_column(String(32), default="new", index=True)

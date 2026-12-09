@@ -6,7 +6,8 @@ from typing import Any, Dict
 
 from app.api.response import ResponseAPIRouter
 from app.domain.fba_fee import calculate_fba_fee, estimate_profit
-from app.schemas import FbaEstimateRequest
+from app.domain.procurement import MatchRule, match_from_manual
+from app.schemas import FbaEstimateRequest, ProcurementMatchRequest
 
 router = ResponseAPIRouter()
 
@@ -34,3 +35,16 @@ def estimate(payload: FbaEstimateRequest) -> Dict[str, Any]:
             freight=payload.freight,
         )
     return result
+
+@router.post("/procurement/match")
+def match_procurement(payload: ProcurementMatchRequest) -> Optional[Dict[str, Any]]:
+    """采购价匹配：从候选中按规则选最优（1688 / 手动录入通用）。"""
+    rule = MatchRule(
+        key="custom",
+        label="自定义规则",
+        require_specs=tuple(payload.require_specs),
+        max_price=payload.max_price,
+        max_moq=payload.max_moq,
+    )
+    best = match_from_manual(payload.candidates, payload.target_specs, rule)
+    return best.to_dict() if best else None

@@ -6,7 +6,7 @@
  *    K 线数据来自数据库快照序列（snapshots），不是实时抓亚马逊页面 ——
  *    和卖家精灵/Keepa 的思路一致：曲线看的是历史价格与排名变化。
  */
-import { fetchProduct, fetchTrend, type ProductItem } from '@/api/selection'
+import { fetchProduct, fetchTrend, refreshProduct, type ProductItem } from '@/api/selection'
 
 const props = defineProps<{
   modelValue: boolean
@@ -22,7 +22,11 @@ const open = computed({
 
 const trend = ref<Record<string, any> | null>(null)
 const loading = ref(false)
+const refreshing = ref(false)
 const metric = ref<'price' | 'rank'>('price')
+// 当前展示的商品：先用列表里的数据立刻渲染，详情接口回来再补齐原生字段
+const view = ref<ProductItem | null>(null)
+const detailError = ref('')
 // 该 ASIN 命中的类目节点（关系表口径，可能多个）
 const cats = ref<ProductItem['categories']>([])
 
@@ -129,7 +133,9 @@ async function load() {
   const asin = props.product?.asin
   if (!asin) return
   loading.value = true
+  detailError.value = ''
   cats.value = []
+  view.value = props.product ? { ...props.product } : null
   try {
     trend.value = await fetchTrend(asin, 60)
     // 价格曲线优先；价格全空（只有榜单排名）时自动切到排名
@@ -142,10 +148,30 @@ async function load() {
   try {
     const detail = await fetchProduct(asin)
     cats.value = detail?.categories || []
+    view.value = { ...(view.value || {}), ...detail } as ProductItem
   } catch (error) {
     console.warn('[detail] 加载类目归属失败', error)
   }
   loading.value = false
+}
+
+/** 打开商品页补原生字段（品牌 / BSR / 包装尺寸），约 10 秒 */
+async function refreshDetail() {
+  const asin = view.value?.asin || props.product?.asin
+  if (!asin || refreshing.value) return
+  refreshing.value = true
+  detailError.value = ''
+  try {
+    const data = await refreshProduct(asin)
+    const filled = Object.fromEntries(Object.entries(data || {}).filter(([, v]) => v !== null && v !== ''))
+    view.value = { ...(view.value || {}), ...filled } as ProductItem
+    await load()
+  } catch (error: any) {
+    console.error('[detail] 刷新详情失败', error)
+    detailError.value = error?.message || '刷新失败'
+  } finally {
+    refreshing.value = false
+  }
 }
 
 watch(
@@ -167,15 +193,36 @@ function formatNum(value?: number | null) {
 }
 
 const stockText = computed(() => {
-  const p = props.product
+  const p = view.value
   if (!p || p.stock === null || p.stock === undefined) return '—'
   if (p.stock === 0) return '无货'
   if (p.stock > 0) return `${p.stock}`
   return '有货'
 })
 
+/** 包装尺寸（FBA 计费口径） */
+const packageText = computed(() => {
+  const p = view.value
+  if (!p?.package_length_in || !p?.package_width_in || !p?.package_height_in) return ''
+  const w = p.package_weight_lb ? `${p.package_weight_lb} lb` : ''
+  return `${p.package_length_in} × ${p.package_width_in} × ${p.package_height_in} in${w ? ' · ' + w : ''}`
+})
+
+/** 每日数据统计（来自快照序列，不依赖插件） */
+const stats = computed(() => {
+  const t = trend.value || {}
+  return {
+    windowDays: t.window_days ?? null,
+    priceMin: t.price_min ?? null,
+    priceMax: t.price_max ?? null,
+    priceAvg: t.price_avg ?? null,
+    rankBest: t.rank_best ?? null,
+    observations: t.observations ?? (t.points?.length || 0),
+  }
+})
+
 function openOnAmazon() {
-  const url = props.product?.product_url
+  const url = view.value?.product_url
   if (url) window.open(url, '_blank', 'noopener')
 }
 </script>
@@ -188,22 +235,22 @@ function openOnAmazon() {
     width="560"
     class="detail-drawer"
   >
-    <div v-if="product" class="detail__body pa-4">
+    <div v-if="view" class="detail__body pa-4">
       <div class="d-flex align-start ga-3 mb-3">
         <div class="detail__image">
-          <img v-if="product.image_url" :src="product.image_url" :alt="product.title" />
+          <img v-if="view.image_url" :src="view.image_url" :alt="view.title" />
           <span v-else class="text-caption text-medium-emphasis">无图</span>
         </div>
         <div style="min-width: 0">
-          <div class="text-body-2 text-medium-emphasis mb-1">{{ product.brand || '—' }} · {{ product.asin }}</div>
-          <div class="text-body-1 font-weight-medium detail__title">{{ product.title }}</div>
+          <div class="text-body-2 text-medium-emphasis mb-1">{{ view.brand || '—' }} · {{ view.asin }}</div>
+          <div class="text-body-1 font-weight-medium detail__title">{{ view.title }}</div>
           <div class="d-flex align-center ga-3 mt-2">
-            <span class="text-h6 font-weight-bold text-primary">{{ formatPrice(product.price) }}</span>
-            <span v-if="product.list_price && product.list_price !== product.price" class="text-caption text-medium-emphasis">
-              标价 {{ formatPrice(product.list_price) }}
+            <span class="text-h6 font-weight-bold text-primary">{{ formatPrice(view.price) }}</span>
+            <span v-if="view.list_price && view.list_price !== view.price" class="text-caption text-medium-emphasis">
+              标价 {{ formatPrice(view.list_price) }}
             </span>
-            <VChip v-if="product.rating" size="x-small" color="warning" variant="tonal">★ {{ product.rating.toFixed(1) }}</VChip>
-            <span class="text-caption text-medium-emphasis">{{ formatNum(product.reviews) }} 评价</span>
+            <VChip v-if="view.rating" size="x-small" color="warning" variant="tonal">★ {{ view.rating.toFixed(1) }}</VChip>
+            <span class="text-caption text-medium-emphasis">{{ formatNum(view.reviews) }} 评价</span>
           </div>
         </div>
         <VSpacer />
@@ -211,14 +258,30 @@ function openOnAmazon() {
       </div>
 
       <div class="detail__facts">
-        <div class="fact"><span>榜单排名</span><strong class="num">{{ formatNum(product.rank) }}</strong></div>
-        <div class="fact"><span>BSR</span><strong class="num">{{ formatNum(product.bsr) }}</strong></div>
-        <div class="fact"><span>月销（估）</span><strong class="num">{{ formatNum(product.sales_30d) }}</strong></div>
+        <div class="fact"><span>榜单排名</span><strong class="num">{{ formatNum(view.rank) }}</strong></div>
+        <div class="fact"><span>BSR</span><strong class="num">{{ formatNum(view.bsr) }}</strong></div>
+        <div class="fact"><span>月销（估）</span><strong class="num">{{ formatNum(view.sales_30d) }}</strong></div>
         <div class="fact"><span>库存</span><strong class="num">{{ stockText }}</strong></div>
-        <div class="fact"><span>卖家</span><strong>{{ product.seller || product.merchant || '—' }}</strong></div>
-        <div class="fact"><span>上架</span><strong>{{ product.date_first_available || product.street_date || '—' }}</strong></div>
-        <div class="fact"><span>类目</span><strong>{{ product.category_name || '—' }}</strong></div>
-        <div class="fact"><span>首次入库</span><strong>{{ (product.first_seen || '').slice(0, 10) || '—' }}</strong></div>
+        <div class="fact"><span>卖家</span><strong>{{ view.seller || view.merchant || '—' }}</strong></div>
+        <div class="fact"><span>上架</span><strong>{{ view.date_first_available || view.street_date || '—' }}</strong></div>
+        <div class="fact"><span>类目</span><strong>{{ view.category_name || '—' }}</strong></div>
+        <div class="fact"><span>首次入库</span><strong>{{ (view.first_seen || '').slice(0, 10) || '—' }}</strong></div>
+        <div v-if="packageText" class="fact"><span>包装尺寸</span><strong class="num">{{ packageText }}</strong></div>
+      </div>
+
+      <!-- 每日数据统计：全部来自本地快照，不依赖第三方插件 -->
+      <div class="stats">
+        <div class="text-caption text-medium-emphasis mb-1">每日统计（本地库快照）</div>
+        <div class="stats__row">
+          <span>观察窗口 <b>{{ stats.windowDays ? stats.windowDays + ' 天' : '—' }}</b></span>
+          <span>快照 <b>{{ stats.observations || 0 }}</b></span>
+          <span>价格区间 <b>{{ formatPrice(stats.priceMin) }} ~ {{ formatPrice(stats.priceMax) }}</b></span>
+          <span>均价 <b>{{ formatPrice(stats.priceAvg) }}</b></span>
+          <span>最佳排名 <b>{{ formatNum(stats.rankBest) }}</b></span>
+        </div>
+        <div class="text-caption text-medium-emphasis mt-1">
+          品牌 / BSR / 包装尺寸来自商品详情页（原生字段）；月销 / 销售额 / FBA 费用需要浏览器插件，缺失时显示 —。
+        </div>
       </div>
 
       <!-- 类目归属（关系表口径，一个商品可能命中多个 node） -->
@@ -299,17 +362,29 @@ function openOnAmazon() {
         </div>
       </div>
 
-      <div class="d-flex ga-2 mt-4">
+      <div class="d-flex ga-2 mt-4 flex-wrap">
         <VBtn
           color="primary"
           variant="flat"
           size="small"
           prepend-icon="mdi-open-in-new"
-          :disabled="!product.product_url"
+          :disabled="!view.product_url"
           @click="openOnAmazon"
         >
           打开亚马逊页面
         </VBtn>
+        <VBtn
+          color="secondary"
+          variant="tonal"
+          size="small"
+          prepend-icon="mdi-cloud-download-outline"
+          :loading="refreshing"
+          :disabled="refreshing"
+          @click="refreshDetail"
+        >
+          刷新详情
+        </VBtn>
+        <span v-if="detailError" class="text-caption text-error align-self-center">{{ detailError }}</span>
       </div>
     </div>
   </VNavigationDrawer>
@@ -331,7 +406,6 @@ function openOnAmazon() {
   background: rgba(var(--v-theme-on-surface), 0.04);
   overflow: hidden;
 }
-
 .detail__image img {
   inline-size: 100%;
   block-size: 100%;
@@ -452,4 +526,23 @@ function openOnAmazon() {
 .snap--head {
   color: rgba(var(--v-theme-on-surface), 0.55);
 }
+.stats {
+  margin-block-start: 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: 10px;
+  background: rgba(var(--v-theme-primary), 0.05);
+}
+
+.stats__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 1rem;
+  font-size: 0.75rem;
+}
+
+.stats__row b {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
 </style>

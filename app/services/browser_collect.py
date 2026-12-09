@@ -70,7 +70,21 @@ def persist_product_detail(
     _set("brand", data.get("brand"))
     _set("image_url", data.get("image_url"))
     _set("product_url", data.get("product_url"))
-    _set("price", data.get("price"))
+    # 🔴 价格异常保护：浏览/插件采集偶尔会把套餐价、变体价抓成主价
+    #    （如 $79.99 的商品抓成 $533.4）。主表是「最新可信值」，
+    #    偏离历史价 3 倍以上时不覆盖，避免把展示价带偏；快照仍记录原始值。
+    new_price = data.get("price")
+    if new_price is not None and product.price:
+        ratio = float(new_price) / float(product.price) if product.price else 1
+        if ratio > 3 or ratio < 1 / 3:
+            logger.warning(
+                "[collect] %s 价格异常 %.2f（历史 %.2f），本次不覆盖主表",
+                asin,
+                float(new_price),
+                float(product.price),
+            )
+            new_price = None
+    _set("price", new_price)
     _set("list_price", data.get("list_price"))
     _set("rating", data.get("rating"))
     _set("reviews", data.get("reviews"))
@@ -86,6 +100,11 @@ def persist_product_detail(
     _set("sales_30d", data.get("sales_30d"))
     _set("revenue_30d", data.get("revenue_30d"))
     _set("fba_fee", data.get("fba_fee"))
+    # 包装尺寸 / 重量：FBA 按包装尺寸计费，是后面算成本的基础数据
+    _set("package_length_in", data.get("package_length_in"))
+    _set("package_width_in", data.get("package_width_in"))
+    _set("package_height_in", data.get("package_height_in"))
+    _set("package_weight_lb", data.get("package_weight_lb"))
 
     if data.get("features"):
         product.features_json = json.dumps(
