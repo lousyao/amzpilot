@@ -27,6 +27,22 @@ const visible = computed(() =>
   }),
 )
 
+function keyOf(e: LogEntry) {
+  return `${(e as any).ts || e.time}|${(e as any).source || ''}|${e.message}`
+}
+
+/** 追加并去重：SSE 回放与历史接口可能给到同一条日志 */
+function append(list: LogEntry[]) {
+  const seen = new Set(entries.value.map(keyOf))
+  for (const e of list) {
+    const k = keyOf(e)
+    if (seen.has(k)) continue
+    seen.add(k)
+    entries.value.push(e)
+  }
+  if (entries.value.length > 2000) entries.value.splice(0, entries.value.length - 2000)
+}
+
 function connect() {
   source?.close()
   // 🔴 EventSource 不能带 Authorization 头，鉴权中间件支持 ?token=
@@ -39,8 +55,7 @@ function connect() {
   source.onmessage = (event) => {
     try {
       const payload = JSON.parse(event.data)
-      entries.value.push(payload)
-      if (entries.value.length > 2000) entries.value.splice(0, entries.value.length - 2000)
+      append([payload])
       if (follow.value) {
         nextTick(() => {
           const el = document.querySelector('.log-panel')
@@ -54,7 +69,8 @@ function connect() {
 
 async function load() {
   try {
-    entries.value = (await fetchLogs(300)) || []
+    entries.value = []
+    append((await fetchLogs(300)) || [])
   } catch (error) {
     console.error('[logs] 加载失败', error)
   }

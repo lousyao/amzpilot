@@ -7,5 +7,6 @@
 4. 架构：FastAPI 后端 + 独立前端，配置驱动，采集器可插拔。
 """
 
-__version__ = "1.4.4"
+__version__ = "1.4.6"
 APP_NAME = "AmzPilot 选品库"
+
