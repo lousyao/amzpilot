@@ -107,13 +107,18 @@ export interface WatchItem {
   updated_at: string
 }
 
-/** 选品库列表。 */
+/** 选品库列表（后端集合接口直接返回数组）。 */
 export function fetchWatchlist(params?: {
   status?: string
   source?: string
   keyword?: string
-}): Promise<{ items: WatchItem[]; stats: Record<string, number> }> {
-  return apiGet('/watchlist', params)
+}): Promise<WatchItem[]> {
+  return apiGet<WatchItem[]>('/watchlist', params)
+}
+
+/** 选品库各状态统计。 */
+export function fetchWatchlistStats(): Promise<Record<string, number>> {
+  return apiGet('/watchlist/stats')
 }
 
 /** 加入选品库。 */
@@ -249,6 +254,24 @@ export function toggleCategoryTarget(nodeId: string, enabled: boolean): Promise<
     `/categories/tree/${encodeURIComponent(nodeId)}/toggle?enabled=${enabled ? 'true' : 'false'}`,
     {},
   )
+}
+
+/** 批量标记采集 / 跳过（可带子树）。 */
+export function batchToggleCategoryTargets(
+  nodeIds: string[],
+  enabled: boolean,
+  includeSubtree = false,
+): Promise<any> {
+  return apiPost('/categories/tree/batch', {
+    node_ids: nodeIds,
+    enabled,
+    include_subtree: includeSubtree,
+  })
+}
+
+/** 按需展开某节点的下一层子类目（现场抓这一页）。 */
+export function fetchCategoryChildren(nodeId: string): Promise<CategoryTreeNode[]> {
+  return apiGet(`/categories/tree/${encodeURIComponent(nodeId)}/children`)
 }
 
 /** 把类目置顶为优先采集。 */

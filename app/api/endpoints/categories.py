@@ -7,6 +7,7 @@ from typing import Any, Dict, List
 from fastapi import APIRouter, Depends, HTTPException
 
 from app.api.response import Response as ApiResponse, ResponseAPIRouter
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.core.config import config
@@ -168,3 +169,42 @@ def bump_tree_priority(node_id: str, db: Session = Depends(get_db)) -> ApiRespon
         message=f"{row.name} 已置顶为优先采集",
         data={"node_id": row.node_id, "enabled": bool(row.enabled), "prio": int(row.prio or 0)},
     )
+
+
+class TreeBatchRequest(BaseModel):
+    """批量采集 / 跳过。"""
+
+    node_ids: List[str] = []
+    enabled: bool = True
+    include_subtree: bool = False
+
+
+@router.post("/categories/tree/batch")
+def batch_toggle(payload: TreeBatchRequest, db: Session = Depends(get_db)) -> ApiResponse:
+    """批量设置采集 / 跳过（可带子树）。
+
+    前端「配置采集/跳过」页的整组勾选、整类目跳过都走这里。
+    """
+    ids: List[str] = []
+    for nid in payload.node_ids:
+        ids.append(nid)
+        if payload.include_subtree:
+            ids.extend(tree_service.subtree_ids(db, nid))
+    changed = tree_service.set_enabled_batch(db, ids, payload.enabled)
+    db.commit()
+    return ApiResponse(
+        success=True,
+        message=f"已{'采集' if payload.enabled else '跳过'} {changed} 个类目",
+        data={"changed": changed},
+    )
+
+
+@router.get("/categories/tree/{node_id}/children")
+def expand_node_children(node_id: str, db: Session = Depends(get_db)) -> List[Dict[str, Any]]:
+    """按需展开某节点的下一层子类目（现场抓这一页，几秒）。"""
+    try:
+        return tree_service.expand_children(db, node_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"展开失败：{exc}") from exc

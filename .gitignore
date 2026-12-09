@@ -43,6 +43,8 @@ credentials.json
 secrets.json
 token.txt
 *.token
+tmp_token.txt
+tmp_*
 # 本地配置（可能含实际 Token）
 /config.json
 

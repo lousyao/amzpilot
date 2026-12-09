@@ -1,33 +1,43 @@
 <script setup lang="ts">
 /**
- * 采集类目管理。
+ * 采集类目管理 —— 两块，刻意分开：
  *
- * 🔴 2026-12-09 逻辑改为「树驱动」：
- *   采集目标不再由用户手填 URL/名称，而是直接用采集到的全站类目树。
- *   用户只需要做两件事：哪些类目【跳过】、哪些类目【优先采集（置顶）】。
+ *   ① 优先级排序：采集队列顺序（先采谁），带分页（参考 MP 的分页表格）；
+ *   ② 配置采集 / 跳过：类目树 + 勾选 + 批量操作（参考 MP 的批量操作条）。
+ *
+ * 🔴 之前把「排序」和「开关」混在一张长列表里，500+ 子类目根本没法看；
+ *    同类目不同大类重名也分不清 —— 树里天然带父级路径，不用靠名字猜。
  */
 import {
+  batchToggleCategoryTargets,
   collectCategoryTree,
+  fetchCategoryChildren,
+  fetchCategoryTree,
   fetchCategoryTreeStatus,
   fetchCollectionTargets,
   fetchSystem,
   prioritizeCategoryTarget,
-  toggleCategoryTarget,
+  type CategoryTreeNode,
   type CollectionTarget,
 } from '@/api/selection'
+import CategoryConfigNode from '@/components/selection/CategoryConfigNode.vue'
+
+const tab = ref<'order' | 'config'>('order')
 
 const loading = ref(true)
-const targets = ref<CollectionTarget[]>([])
-const search = ref('')
-const showSkipped = ref(false)
 const busy = ref<string | null>(null)
 const perRun = ref<number | null>(null)
+const toast = ref('')
+const showToast = ref(false)
+function notify(text: string) {
+  toast.value = text
+  showToast.value = true
+  setTimeout(() => { showToast.value = false }, 2500)
+}
 
-// 类目树采集状态
+// ---------------- 树采集状态 ----------------
 const treeStatus = ref<Record<string, any>>({})
 let treeTimer: ReturnType<typeof setInterval> | null = null
-
-/** 展开层数：1 = 顶层 + 一级子类目（几分钟）；2 = 再多一层（更慢、更易触发风控） */
 const treeDepth = ref(1)
 
 async function loadTreeStatus() {
@@ -42,6 +52,7 @@ async function collectTree() {
     await loadTreeStatus()
   } catch (error: any) {
     console.error('[categories] 采集类目树失败', error)
+    notify(error?.message || '采集失败')
   }
 }
 
@@ -52,10 +63,15 @@ async function loadSystem() {
   } catch { /* 忽略 */ }
 }
 
+// ---------------- ① 优先级排序（分页） ----------------
+const targets = ref<CollectionTarget[]>([])
+const search = ref('')
+const page = ref(1)
+const perPage = ref(25)
+
 async function loadTargets() {
-  loading.value = true
   try {
-    targets.value = (await fetchCollectionTargets(600, true)) || []
+    targets.value = (await fetchCollectionTargets(1000, true)) || []
   } catch (error) {
     console.error('[categories] 加载采集队列失败', error)
     targets.value = []
@@ -64,68 +80,179 @@ async function loadTargets() {
   }
 }
 
-/** 展示列表：搜索命中；默认只显示「采集」中的类目 */
-const visibleTargets = computed(() => {
+/** 采集中的类目，已按后端给好的顺序（prio → 层级 → sort） */
+const queue = computed(() => targets.value.filter(t => t.enabled))
+
+const filteredQueue = computed(() => {
   const kw = search.value.trim().toLowerCase()
-  let list = targets.value
-  if (!showSkipped.value) list = list.filter(t => t.enabled)
-  if (kw) {
-    list = list.filter(
-      t => (t.name || '').toLowerCase().includes(kw) || (t.node_id || '').includes(kw),
-    )
-  }
-  return list.slice(0, 300)
+  if (!kw) return queue.value
+  return queue.value.filter(
+    t =>
+      (t.name || '').toLowerCase().includes(kw) ||
+      (t.node_id || '').includes(kw) ||
+      (t.path_names || []).some(n => (n || '').toLowerCase().includes(kw)),
+  )
 })
 
-const enabledCount = computed(() => targets.value.filter(t => t.enabled).length)
-const skippedCount = computed(() => targets.value.filter(t => !t.enabled).length)
+const totalPages = computed(() => Math.max(1, Math.ceil(filteredQueue.value.length / perPage.value)))
+const pagedQueue = computed(() =>
+  filteredQueue.value.slice((page.value - 1) * perPage.value, page.value * perPage.value),
+)
 
-/** 当前最靠前的优先级（只有它显示「置顶」，否则一堆负值都挂置顶标签） */
+/** 顺序号 = 在完整队列里的位置（分页后依然连续） */
+function orderOf(nodeId: string): number {
+  return filteredQueue.value.findIndex(t => t.node_id === nodeId) + 1
+}
+
+watch([search, perPage], () => { page.value = 1 })
+watch(totalPages, (n) => { if (page.value > n) page.value = n })
+
 const topPrio = computed(() => {
-  const ps = targets.value.filter(t => t.enabled).map(t => t.prio)
+  const ps = queue.value.map(t => t.prio)
   return ps.length ? Math.min(...ps) : 0
 })
-
-/** 采集顺序号（按 prio/层级排序后，只对「采集」中的类目编号） */
-const orderMap = computed(() => {
-  const map = new Map<string, number>()
-  let n = 0
-  for (const t of targets.value) {
-    if (!t.enabled) continue
-    n += 1
-    map.set(t.node_id, n)
-  }
-  return map
-})
-
-async function toggle(row: CollectionTarget) {
-  busy.value = row.node_id
-  try {
-    await toggleCategoryTarget(row.node_id, !row.enabled)
-    await loadTargets()
-  } catch (error: any) {
-    console.error('[categories] 更新采集开关失败', error)
-  } finally {
-    busy.value = null
-  }
-}
 
 async function prioritize(row: CollectionTarget) {
   busy.value = row.node_id
   try {
     await prioritizeCategoryTarget(row.node_id)
     await loadTargets()
+    page.value = 1
+    notify(`${row.name} 已置顶`)
   } catch (error: any) {
     console.error('[categories] 置顶失败', error)
+    notify(error?.message || '置顶失败')
   } finally {
     busy.value = null
   }
 }
 
-onMounted(() => {
-  loadTreeStatus()
-  loadSystem()
-  loadTargets()
+// ---------------- ② 配置采集 / 跳过（类目树 + 批量） ----------------
+const tree = ref<CategoryTreeNode[]>([])
+const treeLoading = ref(false)
+const treeSearch = ref('')
+const expanded = ref<Set<string>>(new Set())
+const selected = ref<Set<string>>(new Set())
+const includeSubtree = ref(true)
+const applying = ref(false)
+const expanding = ref<string | null>(null)
+
+async function loadTree() {
+  treeLoading.value = true
+  try {
+    tree.value = (await fetchCategoryTree()) || []
+  } catch (error) {
+    console.error('[categories] 加载类目树失败', error)
+    tree.value = []
+  } finally {
+    treeLoading.value = false
+  }
+}
+
+/** 搜索：命中节点保留其祖先链 */
+const filteredTree = computed<CategoryTreeNode[]>(() => {
+  const kw = treeSearch.value.trim().toLowerCase()
+  if (!kw) return tree.value
+  const filter = (list: CategoryTreeNode[]): CategoryTreeNode[] => {
+    const out: CategoryTreeNode[] = []
+    for (const node of list) {
+      const children = filter(node.children || [])
+      if ((node.name || '').toLowerCase().includes(kw) || children.length) {
+        out.push({ ...node, children })
+      }
+    }
+    return out
+  }
+  return filter(tree.value)
+})
+
+/** 扁平节点（统计已跳过 / 全选用） */
+function flatten(list: CategoryTreeNode[], out: CategoryTreeNode[] = []): CategoryTreeNode[] {
+  for (const n of list) {
+    out.push(n)
+    flatten(n.children || [], out)
+  }
+  return out
+}
+const allNodes = computed(() => flatten(tree.value))
+const skippedCount = computed(() => allNodes.value.filter(n => n.enabled === false).length)
+
+function toggleOpen(id: string) {
+  const next = new Set(expanded.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  expanded.value = next
+}
+
+function toggleSelect(id: string) {
+  const next = new Set(selected.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  selected.value = next
+}
+
+function selectAllVisible() {
+  selected.value = new Set(flatten(filteredTree.value).map(n => n.id))
+}
+
+function clearSelection() {
+  selected.value = new Set()
+}
+
+async function apply(enabled: boolean) {
+  if (!selected.value.size) {
+    notify('先勾选类目')
+    return
+  }
+  applying.value = true
+  try {
+    const res = await batchToggleCategoryTargets([...selected.value], enabled, includeSubtree.value)
+    selected.value = new Set()
+    await Promise.all([loadTree(), loadTargets()])
+    notify(res?.message || `已${enabled ? '采集' : '跳过'}`)
+  } catch (error: any) {
+    console.error('[categories] 批量设置失败', error)
+    notify(error?.message || '批量设置失败')
+  } finally {
+    applying.value = false
+  }
+}
+
+/** 单行「整组采集 / 整组跳过」：直接对该节点（+ 子树）生效，不依赖勾选 */
+async function groupToggle(node: CategoryTreeNode, enabled: boolean) {
+  busy.value = node.id
+  try {
+    await batchToggleCategoryTargets([node.id], enabled, true)
+    await Promise.all([loadTree(), loadTargets()])
+    notify(`${node.name} ${enabled ? '已设为采集' : '已设为跳过'}`)
+  } catch (error: any) {
+    console.error('[categories] 整组设置失败', error)
+    notify(error?.message || '整组设置失败')
+  } finally {
+    busy.value = null
+  }
+}
+
+async function expandNode(id: string) {
+  if (expanding.value) return
+  expanding.value = id
+  try {
+    const children = await fetchCategoryChildren(id)
+    await loadTree()
+    expanded.value = new Set([...expanded.value, id])
+    if (!children?.length) notify('该类目在亚马逊上没有下一层')
+  } catch (error: any) {
+    console.error('[categories] 展开子类目失败', error)
+    notify(error?.message || '展开失败，可能是防风控冷却')
+  } finally {
+    expanding.value = null
+  }
+}
+
+onMounted(async () => {
+  loading.value = true
+  await Promise.all([loadTargets(), loadTree(), loadTreeStatus(), loadSystem()])
+  loading.value = false
   treeTimer = setInterval(loadTreeStatus, 3000)
 })
 onBeforeUnmount(() => {
@@ -135,149 +262,219 @@ onBeforeUnmount(() => {
 
 <template>
   <div>
+    <VSnackbar v-model="showToast" :timeout="2500" location="top" color="primary">{{ toast }}</VSnackbar>
+
     <div class="d-flex align-center justify-space-between mb-4 flex-wrap ga-2">
       <div>
         <h1 class="text-h5 font-weight-bold">采集类目</h1>
         <p class="text-body-2 text-medium-emphasis mb-0">
-          采集中 {{ enabledCount }} 个 · 已跳过 {{ skippedCount }} 个
+          采集中 {{ queue.length }} 个 · 已跳过 {{ skippedCount }} 个 · 每轮 {{ perRun ?? 3 }} 个
         </p>
       </div>
-      <div class="d-flex ga-2">
-        <VBtn variant="text" size="small" prepend-icon="mdi-refresh" @click="loadTargets">刷新</VBtn>
-      </div>
+      <VBtn variant="text" size="small" prepend-icon="mdi-refresh" @click="() => { loadTargets(); loadTree() }">
+        刷新
+      </VBtn>
     </div>
 
-    <VProgressLinear v-if="loading" indeterminate color="primary" class="mb-4" />
+    <VProgressLinear v-if="loading || treeLoading" indeterminate color="primary" class="mb-4" />
 
-    <!-- 亚马逊全站类目树采集 -->
-    <VCard class="mb-4">
-      <VCardItem>
-        <VCardTitle class="text-body-1">亚马逊全站类目树</VCardTitle>
-        <VCardSubtitle>
-          类目菜单与采集队列都来自这里 · 已采集 {{ treeStatus.last_stats?.nodes ?? targets.length }} 个节点
+    <!-- 类目树采集入口 -->
+    <VCard class="mb-4" variant="tonal">
+      <VCardText class="d-flex align-center ga-3 flex-wrap py-3">
+        <VIcon icon="mdi-file-tree" />
+        <div class="text-body-2">
+          亚马逊全站类目树：已 {{ treeStatus.last_stats?.nodes ?? allNodes.length }} 个节点
           <template v-if="treeStatus.last_run"> · 上次 {{ new Date(treeStatus.last_run).toLocaleString('zh-CN', { hour12: false }) }}</template>
-        </VCardSubtitle>
-      </VCardItem>
-      <VCardText>
-        <div class="d-flex align-center ga-3 flex-wrap">
-          <VSelect
-            v-model="treeDepth"
-            :items="[
-              { title: '快速：顶层 + 一级子类目', value: 1 },
-              { title: '标准：再展开一层', value: 2 },
-            ]"
-            density="compact"
-            variant="outlined"
-            hide-details
-            style="max-width: 15rem"
-            label="展开层数"
-          />
-          <VBtn
-            color="primary"
-            size="small"
-            prepend-icon="mdi-file-tree"
-            :loading="treeStatus.running"
-            :disabled="treeStatus.running"
-            @click="collectTree"
-          >
-            {{ treeStatus.running ? '采集中...' : '采集美国站类目树' }}
-          </VBtn>
-          <VChip v-if="treeStatus.running" size="small" color="warning" variant="tonal">
-            采集中（请勿关闭页面）
-          </VChip>
-          <VChip v-if="treeStatus.error" size="small" color="error" variant="tonal">
-            {{ treeStatus.error }}
-          </VChip>
         </div>
-        <VAlert v-if="treeStatus.progress?.length" type="info" variant="tonal" density="compact" class="mt-3">
-          <div style="max-height: 100px; overflow-y: auto">
-            <div v-for="(line, i) in treeStatus.progress.slice(-6)" :key="i" class="text-caption">{{ line }}</div>
-          </div>
-        </VAlert>
+        <VSelect
+          v-model="treeDepth"
+          :items="[
+            { title: '快速：顶层 + 一级子类目', value: 1 },
+            { title: '标准：再展开一层', value: 2 },
+          ]"
+          density="compact"
+          variant="outlined"
+          hide-details
+          style="max-width: 15rem"
+          label="展开层数"
+        />
+        <VBtn
+          color="primary"
+          size="small"
+          variant="flat"
+          prepend-icon="mdi-cloud-download-outline"
+          :loading="treeStatus.running"
+          :disabled="treeStatus.running"
+          @click="collectTree"
+        >
+          {{ treeStatus.running ? '采集中...' : '采集美国站类目树' }}
+        </VBtn>
+        <VChip v-if="treeStatus.running" size="small" color="warning" variant="tonal">采集中</VChip>
+        <VChip v-if="treeStatus.error" size="small" color="error" variant="tonal">{{ treeStatus.error }}</VChip>
+        <span class="text-caption text-medium-emphasis">深层类目可在树里点「+」按需展开，不用整站重采</span>
       </VCardText>
     </VCard>
 
-    <!-- 采集队列 -->
-    <VCard>
-      <VCardItem>
+    <VTabs v-model="tab" class="mb-3">
+      <VTab value="order" prepend-icon="mdi-sort-numeric-ascending">优先级排序</VTab>
+      <VTab value="config" prepend-icon="mdi-checkbox-multiple-marked-outline">配置采集 / 跳过</VTab>
+    </VTabs>
+
+    <!-- ① 优先级排序 -->
+    <VCard v-show="tab === 'order'">
+      <VCardItem class="pb-2">
         <div class="d-flex align-center justify-space-between flex-wrap ga-2">
           <div>
             <VCardTitle class="text-body-1">采集队列</VCardTitle>
-            <VCardSubtitle>
-              按顺序从上往下采，每轮抓 {{ perRun ?? 3 }} 个（系统参数里可调）
-            </VCardSubtitle>
+            <VCardSubtitle>按顺序从上往下采，点「优先」把当前类目置顶</VCardSubtitle>
           </div>
-          <div class="d-flex align-center ga-3">
-            <VTextField
-              v-model="search"
-              density="compact"
-              variant="outlined"
-              hide-details
-              placeholder="搜索类目"
-              prepend-inner-icon="mdi-magnify"
-              clearable
-              style="min-width: 12rem"
-            />
-            <VSwitch v-model="showSkipped" density="compact" hide-details label="显示已跳过" />
-          </div>
+          <VTextField
+            v-model="search"
+            density="compact"
+            variant="outlined"
+            hide-details
+            placeholder="搜索类目 / 父级路径 / node"
+            prepend-inner-icon="mdi-magnify"
+            clearable
+            style="min-width: 16rem"
+          />
         </div>
       </VCardItem>
+
       <VCardText class="pt-0">
-        <div v-if="!visibleTargets.length" class="text-center text-medium-emphasis py-8">
-          {{ targets.length ? '没有匹配的类目' : '还没有类目数据，先在上方采集类目树' }}
+        <div v-if="!filteredQueue.length" class="text-center text-medium-emphasis py-8">
+          {{ queue.length ? '没有匹配的类目' : '还没有启用的类目，去「配置采集 / 跳过」里打开' }}
         </div>
 
-        <div v-else class="queue">
-          <div class="queue__head">
-            <span>顺序</span>
-            <span>类目</span>
-            <span class="text-end">商品</span>
-            <span class="text-end">操作</span>
-          </div>
-          <div
-            v-for="row in visibleTargets"
-            :key="row.node_id"
-            class="queue__row"
-            :class="{ 'queue__row--off': !row.enabled }"
-          >
-            <span class="queue__order">
-              <template v-if="row.enabled">{{ orderMap.get(row.node_id) }}</template>
-              <span v-else class="text-medium-emphasis">—</span>
-            </span>
-            <span class="queue__name">
-              <span class="queue__indent" :style="{ paddingInlineStart: `${Math.max(0, row.level - 1) * 12}px` }" />
-              <span class="queue__label" :title="[...(row.path_names || []), row.name].join(' › ')">
-                <span v-if="row.parent_name" class="queue__parent">{{ row.parent_name }} ›</span>
-                <span class="text-truncate">{{ row.name }}</span>
+        <template v-else>
+          <div class="queue">
+            <div class="queue__head">
+              <span>顺序</span>
+              <span>类目</span>
+              <span class="text-end">商品</span>
+              <span class="text-end">操作</span>
+            </div>
+            <div v-for="row in pagedQueue" :key="row.node_id" class="queue__row">
+              <span class="queue__order">{{ orderOf(row.node_id) }}</span>
+              <span class="queue__name">
+                <span class="queue__label" :title="row.path">
+                  <span v-if="row.path_names?.length" class="queue__parent">
+                    {{ row.path_names.join(' › ') }} ›
+                  </span>
+                  <span class="text-truncate">{{ row.name }}</span>
+                </span>
+                <VChip v-if="row.prio === topPrio" size="x-small" color="primary" variant="tonal" class="ms-2">置顶</VChip>
               </span>
-              <VChip v-if="row.enabled && topPrio < 0 && row.prio === topPrio" size="x-small" color="primary" variant="tonal" class="ms-2">置顶</VChip>
-            </span>
-            <span class="queue__meta text-end">{{ row.product_count || '' }}</span>
-            <span class="queue__actions">
-              <VBtn
-                size="x-small"
-                variant="text"
-                color="primary"
-                :loading="busy === row.node_id"
-                @click="prioritize(row)"
-              >
-                优先
-              </VBtn>
-              <VBtn
-                size="x-small"
-                variant="text"
-                :color="row.enabled ? 'error' : 'success'"
-                :loading="busy === row.node_id"
-                @click="toggle(row)"
-              >
-                {{ row.enabled ? '跳过' : '采集' }}
-              </VBtn>
-            </span>
+              <span class="queue__meta text-end">{{ row.product_count || '' }}</span>
+              <span class="queue__actions">
+                <VBtn
+                  size="x-small"
+                  variant="text"
+                  color="primary"
+                  :loading="busy === row.node_id"
+                  @click="prioritize(row)"
+                >
+                  优先
+                </VBtn>
+              </span>
+            </div>
           </div>
-          <div v-if="visibleTargets.length >= 300" class="text-caption text-medium-emphasis pa-3">
-            仅显示前 300 条，用搜索框定位其它类目
+
+          <div class="d-flex align-center justify-space-between flex-wrap ga-2 mt-3">
+            <span class="text-caption text-medium-emphasis">
+              共 {{ filteredQueue.length }} 个 · 第 {{ (page - 1) * perPage + 1 }}–{{ Math.min(page * perPage, filteredQueue.length) }} 个
+            </span>
+            <div class="d-flex align-center ga-3">
+              <VSelect
+                v-model="perPage"
+                :items="[10, 25, 50, 100]"
+                density="compact"
+                variant="outlined"
+                hide-details
+                style="max-width: 7rem"
+                label="每页"
+              />
+              <VPagination v-model="page" :length="totalPages" :total-visible="7" density="compact" />
+            </div>
           </div>
+        </template>
+      </VCardText>
+    </VCard>
+
+    <!-- ② 配置采集 / 跳过 -->
+    <VCard v-show="tab === 'config'">
+      <VCardItem class="pb-2">
+        <div class="d-flex align-center justify-space-between flex-wrap ga-2">
+          <div>
+            <VCardTitle class="text-body-1">采集开关</VCardTitle>
+            <VCardSubtitle>勾选后用批量条一次提交；也可单行「整组」直接作用于该类目及其子树</VCardSubtitle>
+          </div>
+          <VTextField
+            v-model="treeSearch"
+            density="compact"
+            variant="outlined"
+            hide-details
+            placeholder="搜索类目"
+            prepend-inner-icon="mdi-magnify"
+            clearable
+            style="min-width: 14rem"
+          />
         </div>
+      </VCardItem>
+
+      <!-- 批量操作条（仿 MP） -->
+      <VCardText class="py-2">
+        <div class="bulk-bar">
+          <span class="text-body-2">已选 <b>{{ selected.size }}</b> 个</span>
+          <VBtn size="x-small" variant="text" @click="selectAllVisible">全选当前</VBtn>
+          <VBtn size="x-small" variant="text" :disabled="!selected.size" @click="clearSelection">清空</VBtn>
+          <VDivider vertical />
+          <VSwitch v-model="includeSubtree" density="compact" hide-details label="含子类目" class="bulk-bar__switch" />
+          <VBtn
+            size="small"
+            color="success"
+            variant="flat"
+            prepend-icon="mdi-play"
+            :loading="applying"
+            :disabled="!selected.size"
+            @click="apply(true)"
+          >
+            设为采集
+          </VBtn>
+          <VBtn
+            size="small"
+            color="error"
+            variant="flat"
+            prepend-icon="mdi-skip-next"
+            :loading="applying"
+            :disabled="!selected.size"
+            @click="apply(false)"
+          >
+            设为跳过
+          </VBtn>
+        </div>
+      </VCardText>
+
+      <VCardText class="pt-0">
+        <div v-if="treeLoading" class="text-center text-medium-emphasis py-6">加载类目树…</div>
+        <div v-else-if="!filteredTree.length" class="text-center text-medium-emphasis py-8">
+          {{ tree.length ? '没有匹配的类目' : '还没有类目数据，先采集类目树' }}
+        </div>
+        <div v-else class="cfg-tree">
+          <CategoryConfigNode
+            v-for="node in filteredTree"
+            :key="node.id"
+            :node="node"
+            :depth="0"
+            :expanded="expanded"
+            :selected="selected"
+            @expand="expandNode"
+            @toggle-open="toggleOpen"
+            @toggle-select="toggleSelect"
+            @group="groupToggle"
+          />
+        </div>
+        <div v-if="expanding" class="text-caption text-medium-emphasis mt-2">正在抓取子类目…</div>
       </VCardText>
     </VCard>
   </div>
@@ -286,8 +483,8 @@ onBeforeUnmount(() => {
 <style scoped>
 .queue {
   border-top: 1px solid rgba(var(--v-theme-on-surface), 0.08);
-  /* 队列可能几百行：卡内滚动，别把整页拉成 1 万像素 */
-  max-block-size: calc(100vh - 26rem);
+  max-block-size: calc(100vh - 30rem);
+  min-block-size: 8rem;
   overflow-y: auto;
   scrollbar-width: thin;
 }
@@ -295,7 +492,7 @@ onBeforeUnmount(() => {
 .queue__head,
 .queue__row {
   display: grid;
-  grid-template-columns: 3.5rem minmax(0, 1fr) 4rem 8.5rem;
+  grid-template-columns: 3.5rem minmax(0, 1fr) 4rem 5.5rem;
   align-items: center;
   gap: 0.5rem;
 }
@@ -319,10 +516,6 @@ onBeforeUnmount(() => {
 .queue__row {
   min-block-size: 2.25rem;
   border-block-end: 1px solid rgba(var(--v-theme-on-surface), 0.05);
-}
-
-.queue__row--off {
-  opacity: 0.55;
 }
 
 .queue__order {
@@ -357,10 +550,6 @@ onBeforeUnmount(() => {
   font-size: 0.75rem;
 }
 
-.queue__indent {
-  flex: 0 0 auto;
-}
-
 .queue__meta {
   font-size: 0.8125rem;
   color: rgba(var(--v-theme-on-surface), 0.7);
@@ -370,5 +559,27 @@ onBeforeUnmount(() => {
   display: flex;
   justify-content: flex-end;
   gap: 2px;
+}
+
+.bulk-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(var(--v-theme-primary), 0.06);
+}
+
+.bulk-bar__switch {
+  flex: 0 0 auto;
+}
+
+.cfg-tree {
+  max-block-size: calc(100vh - 30rem);
+  min-block-size: 10rem;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  border-top: 1px solid rgba(var(--v-theme-on-surface), 0.08);
 }
 </style>

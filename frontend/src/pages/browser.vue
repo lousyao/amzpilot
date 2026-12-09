@@ -8,15 +8,18 @@
  */
 import {
   collectCategoryTree,
+  fetchCategoryChildren,
   fetchCategoryTree,
   fetchRankings,
   fetchSites,
+  fetchStats,
   prioritizeCategoryTarget,
   type CategoryTreeNode,
   type ProductItem,
 } from '@/api/selection'
 import CategoryTree from '@/components/selection/CategoryTree.vue'
 import ProductDetailDrawer from '@/components/selection/ProductDetailDrawer.vue'
+import AsinBadge from '@/components/common/AsinBadge.vue'
 
 const tree = ref<CategoryTreeNode[]>([])
 const items = ref<ProductItem[]>([])
@@ -25,6 +28,17 @@ const loading = ref(false)
 const treeLoading = ref(true)
 const keyword = ref('')
 const collecting = ref(false)
+// 库统计：商品数（ASIN 去重）与快照条数
+const stats = ref<Record<string, any>>({})
+const expanding = ref<string | null>(null)
+const toast = ref('')
+const showToast = ref(false)
+
+function notify(text: string) {
+  toast.value = text
+  showToast.value = true
+  setTimeout(() => { showToast.value = false }, 2500)
+}
 
 // 商品详情抽屉
 const detailOpen = ref(false)
@@ -114,6 +128,22 @@ async function prioritizeSelected() {
   }
 }
 
+/** 按需展开某个类目的下一层（只抓这一页，几秒） */
+async function expandNode(id: string) {
+  if (expanding.value) return
+  expanding.value = id
+  try {
+    const children = await fetchCategoryChildren(id)
+    await loadTree()
+    if (!children?.length) notify('该类目在亚马逊上没有下一层')
+  } catch (error: any) {
+    console.error('[browser] 展开子类目失败', error)
+    notify(error?.message || '展开失败，可能是防风控冷却')
+  } finally {
+    expanding.value = null
+  }
+}
+
 /** 打开商品详情 */
 function openDetail(item: ProductItem) {
   detailItem.value = item
@@ -141,6 +171,9 @@ onMounted(async () => {
   await loadSites()
   await loadTree()
   await loadItems()
+  try {
+    stats.value = (await fetchStats()) || {}
+  } catch { /* 忽略 */ }
 })
 
 function formatPrice(value?: number | null) {
@@ -151,6 +184,7 @@ function formatPrice(value?: number | null) {
 
 <template>
   <div>
+    <VSnackbar v-model="showToast" :timeout="2500" location="top" color="primary">{{ toast }}</VSnackbar>
     <div class="d-flex align-center justify-space-between mb-4 flex-wrap ga-2">
       <div style="min-width: 0">
         <h1 class="text-h5 font-weight-bold">浏览商品</h1>
@@ -164,6 +198,9 @@ function formatPrice(value?: number | null) {
             <span class="mx-1">·</span>
           </template>
           <span>{{ filteredItems.length }} 个商品</span>
+          <span v-if="stats.snapshots" class="text-medium-emphasis">
+            · 本库 {{ stats.products ?? items.length }} 个 ASIN / {{ stats.snapshots }} 条采集快照
+          </span>
           <VBtn
             v-if="selected"
             size="x-small"
@@ -206,7 +243,7 @@ function formatPrice(value?: number | null) {
 
     <div class="browse-layout">
       <div class="browse-tree">
-        <CategoryTree v-model="selected" :nodes="tree" />
+        <CategoryTree v-model="selected" :nodes="tree" @expand="expandNode" />
       </div>
 
       <div class="browse-content">
@@ -219,6 +256,9 @@ function formatPrice(value?: number | null) {
             </div>
             <VCardItem class="pb-1">
               <VCardTitle class="product-card__title">{{ item.title || item.asin }}</VCardTitle>
+              <div class="mt-1">
+                <AsinBadge :asin="item.asin" />
+              </div>
             </VCardItem>
             <VCardText class="py-1 d-flex align-center justify-space-between">
               <span class="product-card__price">{{ formatPrice(item.price) }}</span>

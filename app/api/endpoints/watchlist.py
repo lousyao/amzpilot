@@ -78,6 +78,18 @@ def add_watch(payload: WatchAddRequest) -> Dict[str, Any]:
     if not result["ok"]:
         raise HTTPException(status_code=409, detail=result["message"])
     return result.get("data")
+
+
+@router.get("/watchlist/stats")
+def get_stats() -> Dict[str, Any]:
+    """各状态数量统计。
+
+    🔴 必须排在 /watchlist/{item_id} 之前：否则 "stats" 会被当成 item_id 解析，
+       前端拿不到统计（Path 参数校验直接 422）。
+    """
+    return watchlist_service.stats()
+
+
 @router.get("/watchlist/{item_id}")
 def get_watch(item_id: int) -> Dict[str, Any]:
     """单条自选详情。"""
@@ -85,6 +97,8 @@ def get_watch(item_id: int) -> Dict[str, Any]:
     if item is None:
         raise HTTPException(status_code=404, detail="条目不存在")
     return item.to_dict()
+
+
 @router.put("/watchlist/{item_id}")
 def update_watch(item_id: int, payload: WatchUpdateRequest) -> Dict[str, Any]:
     """更新自选（状态/优先级/备注等）。"""
@@ -106,7 +120,3 @@ def clear_rejected() -> ApiResponse:
     """清空已排除的条目。"""
     result = watchlist_service.clear_rejected()
     return ApiResponse(success=True, message=result["message"])
-@router.get("/watchlist/stats")
-def get_stats() -> Dict[str, Any]:
-    """各状态数量统计。"""
-    return watchlist_service.stats()

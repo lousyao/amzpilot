@@ -322,9 +322,18 @@ def new_releases_url(row: CategoryTreeNode) -> str:
     parent = row.parent_id or ""
     if not slug or not node:
         return row.url
+    # 🔴 顶层（level 0）的 node_id 就是 slug，亚马逊地址里没有再带一段 node：
+    #    /gp/new-releases/electronics/ref=zg_bsnr_nav_electronics_0
+    #    多写一段会 404，整条采集队列就抓不到东西。
+    if node == slug:
+        return (
+            f"https://www.amazon.com/gp/new-releases/{slug}"
+            f"/ref=zg_bsnr_nav_{slug}_0"
+        )
+    ref_parent = f"_{parent}" if parent else ""
     return (
         f"https://www.amazon.com/gp/new-releases/{slug}/{node}"
-        f"/ref=zg_bsnr_nav_{slug}_{row.level}_{parent}"
+        f"/ref=zg_bsnr_nav_{slug}_{row.level}{ref_parent}"
     )
 
 
@@ -394,6 +403,97 @@ def set_enabled(db: Session, node_id: str, enabled: bool) -> Optional[CategoryTr
     row.updated_at = datetime.now()
     db.flush()
     return row
+
+
+def set_enabled_batch(db: Session, node_ids: List[str], enabled: bool) -> int:
+    """批量标记采集 / 跳过（含子树的整组操作）。"""
+    ids = [str(i) for i in (node_ids or []) if i]
+    if not ids:
+        return 0
+    rows = db.execute(
+        select(CategoryTreeNode).where(CategoryTreeNode.node_id.in_(ids))
+    ).scalars().all()
+    for row in rows:
+        row.enabled = bool(enabled)
+        row.updated_at = datetime.now()
+    db.flush()
+    return len(rows)
+
+
+def subtree_ids(db: Session, node_id: str) -> List[str]:
+    """该节点 + 全部后代的 node_id（批量勾选整组用）。"""
+    return _descendant_ids(db, node_id)
+
+
+# ---------------------------------------------------------------- 按需展开子类目
+
+def expand_children(db: Session, node_id: str) -> List[Dict[str, Any]]:
+    """按需展开某个节点的子类目（用户点「展开」时才抓这一页）。
+
+    🔴 为什么要懒加载：全站抓到第 4 层是几千个请求、几小时；
+       而用户实际只会展开几条路径。点一层抓一层，几秒钟就能看到下一层。
+    """
+    import asyncio
+
+    from app.collectors.category_tree import CategoryTreeCollector, TreeNode as CollectorNode
+
+    row = db.execute(
+        select(CategoryTreeNode).where(CategoryTreeNode.node_id == node_id)
+    ).scalar_one_or_none()
+    if row is None:
+        raise LookupError(f"类目节点不存在：{node_id}")
+
+    parent = CollectorNode(
+        node_id=row.node_id,
+        name=row.name,
+        parent_id=row.parent_id,
+        level=row.level,
+        url=row.url,
+        slug=row.slug or "",
+    )
+
+    collector = CategoryTreeCollector(max_depth=2, max_nodes=200)
+    if not collector.runtime.ensure_browser():
+        raise RuntimeError("浏览器不可用，无法展开子类目")
+
+    page = collector._new_page()
+
+    async def run() -> List[CollectorNode]:
+        try:
+            html = await collector._navigate(page, parent.url)
+            children = collector._parse_children(html, parent)
+            # 修正 level / parent（采集器按 parent.level+1 算，这里以库里为准）
+            for i, child in enumerate(children):
+                child.parent_id = parent.node_id
+                child.level = parent.level + 1
+                child.sort = i
+            return children
+        finally:
+            try:
+                await page.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    children = collector.runtime.submit(run, timeout=240)
+    saved = save_nodes(children)
+    logger.info("[tree] 展开 %s 得到 %d 个子类目（新增 %d）", row.name, len(children), saved)
+    return [
+        {
+            "id": c.node_id,
+            "node_id": c.node_id,
+            "name": c.name,
+            "parent_id": c.parent_id,
+            "level": c.level,
+            "sort": c.sort,
+            "url": c.url,
+            "slug": c.slug,
+            "product_count": 0,
+            "enabled": True,
+            "prio": 0,
+            "children": [],
+        }
+        for c in children
+    ]
 
 
 def bump_priority(db: Session, node_id: str) -> Optional[CategoryTreeNode]:

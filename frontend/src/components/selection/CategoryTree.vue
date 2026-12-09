@@ -14,7 +14,10 @@ const props = defineProps<{
   modelValue?: string | null
 }>()
 
-const emit = defineEmits<{ 'update:modelValue': [string | null] }>()
+const emit = defineEmits<{
+  'update:modelValue': [string | null]
+  expand: [id: string]
+}>()
 
 const search = ref('')
 const expanded = ref<Set<string>>(new Set())
@@ -140,6 +143,7 @@ function clear() {
           :selected="modelValue || null"
           @toggle="toggle"
           @select="select"
+          @expand="id => emit('expand', id)"
         />
 
         <div v-if="!filteredTree.length" class="text-center text-medium-emphasis py-6 text-body-2">

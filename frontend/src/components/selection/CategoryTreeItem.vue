@@ -17,12 +17,17 @@ const props = defineProps<{
 const emit = defineEmits<{
   toggle: [id: string]
   select: [node: CategoryTreeNode]
+  expand: [id: string]
 }>()
 
 const hasChildren = computed(() => (props.node.children?.length ?? 0) > 0)
 const isOpen = computed(() => props.expanded.has(props.node.id))
 const isActive = computed(() => props.selected === props.node.id)
 const count = computed(() => props.node.product_count || 0)
+/** 叶子但还没抓到子类目、且没到亚马逊最深一层 → 显示「展开下一层」 */
+const canExpand = computed(
+  () => !hasChildren.value && (props.node.level ?? 0) < 4 && Boolean(props.node.id),
+)
 
 /** 点击行：选中类目；有子类目时同时展开 */
 function onRowClick() {
@@ -51,6 +56,16 @@ function onRowClick() {
         class="cat-node__chevron"
         @click.stop="emit('toggle', node.id)"
       />
+      <VBtn
+        v-else-if="canExpand"
+        icon="mdi-plus-box-outline"
+        size="x-small"
+        variant="text"
+        density="comfortable"
+        class="cat-node__chevron cat-node__expand"
+        title="展开下一层（现场抓取）"
+        @click.stop="emit('expand', node.id)"
+      />
       <span v-else class="cat-node__leaf" />
 
       <span class="cat-node__label text-truncate" :title="node.name">{{ node.name }}</span>
@@ -68,6 +83,7 @@ function onRowClick() {
         :selected="selected"
         @toggle="id => emit('toggle', id)"
         @select="n => emit('select', n)"
+        @expand="id => emit('expand', id)"
       />
     </div>
   </div>
@@ -99,6 +115,14 @@ function onRowClick() {
 .cat-node__chevron {
   flex: 0 0 auto;
   color: inherit;
+}
+
+.cat-node__expand {
+  opacity: 0.55;
+}
+
+.cat-node__expand:hover {
+  opacity: 1;
 }
 
 /* 叶子节点的占位，保持同层文字左对齐 */

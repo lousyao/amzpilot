@@ -2,7 +2,14 @@
 /**
  * New Releases 榜单 —— 主图 + 销量 + 单价 + 基础信息。
  */
-import { addWatchItem, fetchRankings, fetchSelection, type ProductItem } from '@/api/selection'
+import {
+  addWatchItem,
+  fetchRankings,
+  fetchSelection,
+  fetchWatchlist,
+  type ProductItem,
+} from '@/api/selection'
+import AsinBadge from '@/components/common/AsinBadge.vue'
 
 const items = ref<ProductItem[]>([])
 const loading = ref(true)
@@ -50,7 +57,10 @@ async function addToWatch(item: ProductItem) {
       rating: item.rating ?? null,
       image_url: item.image_url,
     })
-    addedAsins.value = new Set([...addedAsins.value, item.asin])
+    addedAsins.value = new Set([
+      ...addedAsins.value,
+      String(item.asin || '').toUpperCase(),
+    ])
     toast.value = `已加入选品库：${item.asin}`
     showToast.value = true
     setTimeout(() => { showToast.value = false }, 2500)
@@ -72,8 +82,18 @@ async function load() {
   }
 }
 
+/** 拉取选品库里已有的 ASIN，保证刷新后按钮仍是「已加入选品库」 */
+async function loadWatchState() {
+  try {
+    const list = (await fetchWatchlist()) || []
+    addedAsins.value = new Set((list as any[]).map((w) => String(w.asin || '').toUpperCase()))
+  } catch (error) {
+    console.warn('[rankings] 选品库状态加载失败', error)
+  }
+}
+
 onMounted(async () => {
-  await load()
+  await Promise.all([load(), loadWatchState()])
   try {
     const { fetchCategories } = await import('@/api/selection')
     categories.value = (await fetchCategories()) || []
@@ -134,6 +154,9 @@ onMounted(async () => {
         </div>
         <VCardItem class="pb-1">
           <VCardTitle class="product-card__title">{{ item.title || item.asin }}</VCardTitle>
+          <div class="mt-1">
+            <AsinBadge :asin="item.asin" />
+          </div>
         </VCardItem>
         <VCardText class="py-1 d-flex align-center justify-space-between">
           <span class="product-card__price">{{ item.price != null ? `$${item.price.toFixed(2)}` : '—' }}</span>
@@ -153,10 +176,10 @@ onMounted(async () => {
         <VCardText class="pt-0 pb-2">
           <VBtn
             size="x-small"
-            variant="tonal"
+            :variant="addedAsins.has(item.asin) ? 'flat' : 'tonal'"
             :color="addedAsins.has(item.asin) ? 'success' : 'primary'"
             block
-            :prepend-icon="addedAsins.has(item.asin) ? 'mdi-check' : 'mdi-bookmark-plus-outline'"
+            :prepend-icon="addedAsins.has(item.asin) ? 'mdi-check-circle' : 'mdi-bookmark-plus-outline'"
             :disabled="addedAsins.has(item.asin)"
             @click="addToWatch(item)"
           >

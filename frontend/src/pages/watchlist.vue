@@ -2,7 +2,13 @@
 /**
  * 选品库 —— 用户自选跟进清单。
  */
-import { deleteWatchItem, fetchWatchlist, updateWatchItem, type WatchItem } from '@/api/selection'
+import {
+  deleteWatchItem,
+  fetchWatchlist,
+  fetchWatchlistStats,
+  updateWatchItem,
+  type WatchItem,
+} from '@/api/selection'
 
 const items = ref<WatchItem[]>([])
 const stats = ref<Record<string, number>>({})
@@ -27,13 +33,13 @@ const SOURCE_LABELS: Record<string, string> = {
 async function load() {
   loading.value = true
   try {
-    const result = await fetchWatchlist({
+    // 🔴 后端集合接口直接返回数组（统计另走 /watchlist/stats）
+    items.value = ((await fetchWatchlist({
       status: statusFilter.value || undefined,
       source: sourceFilter.value || undefined,
       keyword: keyword.value || undefined,
-    })
-    items.value = result.items || []
-    stats.value = result.stats || {}
+    })) || []) as WatchItem[]
+    stats.value = (await fetchWatchlistStats()) || {}
   } catch (error) {
     console.error('[watchlist] 加载失败', error)
   } finally {
