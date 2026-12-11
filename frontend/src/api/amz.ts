@@ -482,18 +482,26 @@ export function recheckAmzPending(siteId?: number) {
 }
 
 
-export function getAmzHome(limit = 10) {
-  return api.get<AmzHomeResponse>(`/amz/home?limit=${limit}`)
+export function getAmzHome(limit = 10, siteId?: number) {
+  const params = new URLSearchParams({ limit: String(limit) })
+  if (siteId) params.set('site_id', String(siteId))
+  return api.get<AmzHomeResponse>(`/amz/home?${params.toString()}`)
 }
 
-export function getAmzDiscoverSources() {
-  return api.get<AmzDiscoverSource[]>('/amz/discover/sources')
+export function getAmzDiscoverSources(siteId?: number) {
+  const suffix = siteId ? `?site_id=${siteId}` : ''
+  return api.get<AmzDiscoverSource[]>(`/amz/discover/sources${suffix}`)
 }
 
-export function getAmzDiscover(category: string, page = 1, count = 30, sort: AmzSort = 'reviews') {
-  return api.get<AmzDiscoverResponse>(
-    `/amz/discover?category=${encodeURIComponent(category)}&page=${page}&count=${count}&sort=${sort}`,
-  )
+export function getAmzDiscover(category: string, page = 1, count = 30, sort: AmzSort = 'reviews', siteId?: number) {
+  const params = new URLSearchParams({
+    category,
+    page: String(page),
+    count: String(count),
+    sort,
+  })
+  if (siteId) params.set('site_id', String(siteId))
+  return api.get<AmzDiscoverResponse>(`/amz/discover?${params.toString()}`)
 }
 
 export function getAmzProductDetail(asin: string) {

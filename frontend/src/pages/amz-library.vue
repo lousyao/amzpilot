@@ -1,6 +1,6 @@
 // @ts-nocheck
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useToast } from 'vue-toastification'
 import ProductDetailDrawer from '@/components/amz/ProductDetailDrawer.vue'
@@ -81,6 +81,10 @@ const scanning = ref(false)
 const actingAsin = ref<string | null>(null)
 const detailOpen = ref(false)
 const detailProduct = ref<any | null>(null)
+const loadError = ref('')
+const isActive = ref(false)
+let lastLoadKey = ''
+let lastLoadAt = 0
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
 function detailLabel(status: AmzLibraryItem['detail_status']) {
@@ -107,14 +111,26 @@ function priceText(price: number | null) {
   return typeof price === 'number' && price > 0 ? `$${price.toFixed(2)}` : '价格待更新'
 }
 
-async function load() {
+async function load(force = false) {
+  // keepAlive 下四个库共用同一份 route，非当前实例一律不发请求，
+  // 否则一次切换会被多个缓存实例重复触发，失败时就会刷出一片 Toast。
+  if (!isActive.value || loading.value) return
+  const loadKey = `${kind.value}|${page.value}|${siteStore.siteId || ''}`
+  if (!force && loadKey === lastLoadKey && Date.now() - lastLoadAt < 1500) return
+
   loading.value = true
+  loadError.value = ''
   try {
     const data = await getAmzLibrary(kind.value, siteStore.siteId || undefined, page.value, count.value)
     items.value = data.items || []
     total.value = data.total || 0
+    lastLoadKey = loadKey
+    lastLoadAt = Date.now()
   } catch (error: any) {
-    toast.error(error?.response?.data?.detail || '商品库加载失败')
+    const message = error?.response?.data?.detail || error?.message || '商品库加载失败'
+    loadError.value = typeof message === 'string' ? message : '商品库加载失败'
+    // 固定 toastId：同一个库连续失败只保留一条提示，不再堆满屏幕
+    toast.error(loadError.value, { toastId: `amz-library-${kind.value}` })
   } finally {
     loading.value = false
   }
@@ -247,26 +263,43 @@ function openProduct(item: AmzLibraryItem) {  detailProduct.value = {
   detailOpen.value = true
 }
 
-onMounted(async () => {
-  await siteStore.loadSites().catch(() => null)
-  await load()
+onMounted(() => {
+  // 站点列表可能因为网络或缓存慢，绝不能阻塞首屏取数；siteId 就绪后 watch 会补一次
+  void siteStore.loadSites().catch(() => null)
+  isActive.value = true
+  void load(true)
+})
+
+onActivated(() => {
+  isActive.value = true
+  void load()
   if (items.value.some(item => item.detail_status === 'pending' || item.detail_status === 'fetching')) {
     startPolling()
   }
 })
+
+onDeactivated(() => {
+  // 缓存实例休眠后必须停掉轮询，否则会持续打接口
+  isActive.value = false
+  stopPolling()
+})
+
 onUnmounted(stopPolling)
+
 watch(kind, () => {
+  if (!isActive.value) return
   stopPolling()
   page.value = 1
-  load()
+  void load(true)
 })
-watch(page, load)
+watch(page, () => void load())
 // 右上角切换国家后，三库跟着换国家重新取数
 watch(
   () => siteStore.siteId,
-  () => {
+  (next, prev) => {
+    if (!isActive.value || next === prev) return
     page.value = 1
-    load()
+    void load(true)
   },
 )
 </script>
@@ -302,11 +335,18 @@ watch(
           商品身份统一使用 ASIN；新增商品自动排队采集详情页，三个库每天刷新一次完整详情。
         </div>
         <VSpacer />
-        <VBtn variant="text" prepend-icon="mdi-refresh" :loading="loading" @click="load">刷新</VBtn>
+        <VBtn variant="text" prepend-icon="mdi-refresh" :loading="loading" @click="load(true)">刷新</VBtn>
       </div>
 
-      <div v-if="loading" class="d-flex justify-center py-14">
+      <div v-if="loading && !items.length" class="d-flex justify-center py-14">
         <VProgressCircular indeterminate color="primary" />
+      </div>
+
+      <div v-else-if="loadError && !items.length" class="amz-library-empty">
+        <VIcon icon="mdi-alert-circle-outline" size="52" color="error" />
+        <div class="text-h6 font-weight-bold">列表加载失败</div>
+        <div class="text-caption text-medium-emphasis">{{ loadError }}</div>
+        <VBtn color="primary" variant="tonal" prepend-icon="mdi-refresh" @click="load(true)">重试</VBtn>
       </div>
 
       <div v-else-if="!items.length" class="amz-library-empty">

@@ -5,9 +5,11 @@ import ProductCard from '@/components/amz/ProductCard.vue'
 import ProductDetailDrawer from '@/components/amz/ProductDetailDrawer.vue'
 import { getAmzDiscover, getAmzDiscoverSources, type AmzDiscoverSource, type AmzProduct, type AmzSort } from '@/api/amz'
 import { useDynamicHeaderTab } from '@/composables/useDynamicHeaderTab'
+import { useAmzSiteStore } from '@/stores'
 
 const toast = useToast()
 const { registerHeaderTab } = useDynamicHeaderTab()
+const siteStore = useAmzSiteStore()
 
 const sources = ref<AmzDiscoverSource[]>([])
 const active = ref('')
@@ -48,17 +50,30 @@ registerHeaderTab({
   modelValue: active,
 })
 
-async function loadSources() {
+/** 记录已加载的站点，避免首个挂载与 siteId 就绪之间重复请求导致互相取消。 */
+let sourcesSite: number | undefined
+let sourcesLoading = false
+
+async function loadSources(force = false) {
+  const sid = siteStore.siteId || undefined
+  // 同一站点的重复请求直接复用进行中的那次，否则两条并发会被请求优化器相互取消
+  if (!force && sourcesLoading) return
+  if (!force && sources.value.length && sourcesSite === sid) return
+  sourcesLoading = true
   try {
-    const data = await getAmzDiscoverSources()
+    const data = await getAmzDiscoverSources(sid)
     sources.value = data || []
-    if (sources.value.length) {
+    sourcesSite = sid
+    // 换国家后类目可能整套不同，重置到第一个大类
+    if (sources.value.length && !sources.value.some(source => source.name === active.value)) {
       active.value = sources.value[0].name
     }
     ready.value = true
   } catch (error: any) {
-    toast.error(error?.message || '探索类目加载失败')
+    toast.error(error?.message || '探索类目加载失败', { toastId: 'amz-explore-sources' })
     ready.value = true
+  } finally {
+    sourcesLoading = false
   }
 }
 
@@ -72,11 +87,14 @@ async function loadProducts(reset = false) {
 
   loading.value = true
   try {
-    const data = await getAmzDiscover(active.value, page.value, 30, sort.value)
+    const data = await getAmzDiscover(active.value, page.value, 30, sort.value, siteStore.siteId || undefined)
     total.value = data.total || 0
     products.value = reset ? data.items || [] : [...products.value, ...(data.items || [])]
+    // 用实时总数回写当前大类的角标，避免顶部还显示旧快照的数量
+    const hit = sources.value.find(source => source.name === active.value)
+    if (hit && reset && data.total) hit.count = data.total
   } catch (error: any) {
-    toast.error(error?.message || '商品加载失败')
+    toast.error(error?.message || '商品加载失败', { toastId: 'amz-explore-products' })
   } finally {
     loading.value = false
   }
@@ -96,9 +114,26 @@ watch(sort, () => {
   if (active.value) void loadProducts(true)
 })
 
-onMounted(async () => {
-  await loadSources()
-  if (active.value) await loadProducts(true)
+// 右上角切换国家后，探索按新国家重新拉类目和商品
+watch(
+  () => siteStore.siteId,
+  async (next, prev) => {
+    if (next === prev) return
+    // 只清商品，类目交给 loadSources 按新站点覆盖；避免清空后并发互相取消
+    products.value = []
+    total.value = 0
+    await loadSources()
+    if (active.value) await loadProducts(true)
+  },
+)
+
+onMounted(() => {
+  // loadSites 不能挡住首屏；类目本身不依赖站点列表就绪
+  void siteStore.loadSites().catch(() => null)
+  void (async () => {
+    await loadSources()
+    if (active.value) await loadProducts(true)
+  })()
 })
 </script>
 

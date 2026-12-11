@@ -207,7 +207,6 @@ defineExpose({ focusSearchInput, nativePanel, nativeSearchPage })
             placeholder="搜索商品标题 / ASIN"
             @keydown.enter="runSearch()"
             @keydown.escape.stop="dialog = false"
-            @focus="dialog = true"
           />
           <kbd class="search-shortcut-badge">{{ shortcutLabel }}</kbd>
         </div>

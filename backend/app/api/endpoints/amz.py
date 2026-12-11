@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from collections import OrderedDict
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -33,6 +34,23 @@ _USER_DB_PATH = Path(__file__).resolve().parents[3] / "config" / "user.db"
 # 商品图代理缓存：榜单页一次要拉十几张，缓存后翻页/切来源不再回源
 _IMAGE_CACHE: "OrderedDict[str, tuple[bytes, str]]" = OrderedDict()
 _IMAGE_CACHE_MAX = 240
+
+# 推荐分区短缓存：四个分区各查一次索引，切页频繁时不重复打库；采集增量仍能在一分钟内看到
+_HOME_CACHE: dict[tuple[int, int], tuple[float, dict[str, Any]]] = {}
+_SOURCES_CACHE: dict[int, tuple[float, list[dict[str, Any]]]] = {}
+_AMZ_VIEW_CACHE_TTL = 60.0
+
+
+def _home_key(site_id: int, limit: int) -> tuple[int, int]:
+    return (site_id, limit)
+
+
+def _cached_home(site_id: int, limit: int) -> Optional[dict[str, Any]]:
+    """返回仍在有效期内的推荐分区结果，过期则丢弃。"""
+    hit = _HOME_CACHE.get(_home_key(site_id, limit))
+    if hit and time.monotonic() - hit[0] < _AMZ_VIEW_CACHE_TTL:
+        return hit[1]
+    return None
 
 _PRODUCT_FIELDS = """
     p.asin,
@@ -524,53 +542,86 @@ def _query_products(
     limit: int = 20,
     offset: int = 0,
     category: Optional[str] = None,
+    site_id: Optional[int] = None,
+    tables: tuple[str, str] = ("amz_products", "amz_product_categories"),
+    dedupe: bool = True,
 ) -> list[dict[str, Any]]:
-    """按可选大类筛选商品；同一 ASIN 可能在多个子类目出现，这里去重。"""
+    """按可选大类筛选商品；同一 ASIN 可能在多个子类目出现，这里去重。
+
+    默认读 MP 主库的 amz_products（采集实时写入）；V1 快照库字段同名，
+    需要时把 tables 传成 ("products", "product_categories") 即可复用。
+    amz_products 对 (site_id, asin) 唯一，未关联类目时可以关掉 dedupe，
+    否则 GROUP BY 会退化成全表扫描 + 临时 B 树排序（实测 19 万行要 100 秒以上）。
+    """
+    products_table, categories_table = tables
     clauses = ["p.image_url IS NOT NULL", "p.image_url <> ''", "p.title IS NOT NULL"]
     if where:
         clauses.append(where)
+    if site_id is not None:
+        clauses.append("p.site_id = ?")
     join = ""
     if category:
         join = (
-            "JOIN product_categories pc ON pc.asin = p.asin "
+            f"JOIN {categories_table} pc ON pc.asin = p.asin "
             "AND pc.level = 0 AND pc.category_name = ?"
         )
+        if site_id is not None:
+            join += " AND pc.site_id = p.site_id"
+    group_by = "GROUP BY p.asin" if dedupe else ""
     sql = f"""
         SELECT {_PRODUCT_FIELDS}
-        FROM products p
+        FROM {products_table} p
         {join}
         WHERE {' AND '.join(clauses)}
-        GROUP BY p.asin
+        {group_by}
         ORDER BY {order_by}
         LIMIT ? OFFSET ?
     """
+    # 参数顺序必须严格跟随 SQL 中占位符出现顺序：join → where → limit/offset
     params: list[Any] = []
     if category:
         params.append(category)
+    if site_id is not None:
+        params.append(site_id)
     params.extend([limit, offset])
     return [_row_to_product(row) for row in conn.execute(sql, params)]
 
 
 @router.get("/home", summary="Amazon 首页推荐分区")
 def home(
+    site_id: int = Query(default=1, ge=1),
     _: TokenPayload = Depends(verify_token),
     limit: int = Query(default=10, ge=1, le=30),
 ) -> Any:
     """按热销、高分、性价比和上新四个维度返回商品推荐。"""
-    with _connect() as conn:
+    cached = _cached_home(site_id, limit)
+    if cached is not None:
+        return cached
+    conn = _connect_user()
+    if conn is None:
+        raise HTTPException(status_code=503, detail="商品库尚未初始化")
+    # amz_products 对 (site_id, asin) 唯一，四个分区都不关联类目表，直接关掉 GROUP BY 走索引
+    with conn:
         sections = [
             {
                 "key": "bestsellers",
                 "title": "热销推荐",
                 "subtitle": "按评价数量排序的真实采集商品",
-                "products": _query_products(conn, "p.reviews > 0", "p.reviews DESC", limit),
+                "products": _query_products(
+                    conn, "p.reviews > 0", "p.reviews DESC", limit, site_id=site_id, dedupe=False
+                ),
             },
             {
                 "key": "top-rated",
                 "title": "高分好物",
                 "subtitle": "评分 4.3 星以上，优先展示高评价商品",
                 "products": _query_products(
-                    conn, "p.rating >= 4.3 AND p.reviews > 0", "p.rating DESC, p.reviews DESC", limit
+                    conn,
+                    "p.rating >= 4.3 AND p.reviews > 0",
+                    "p.rating DESC, p.reviews DESC",
+                    limit,
+                    site_id=site_id,
+                    dedupe=False,
                 ),
             },
             {
@@ -582,6 +633,8 @@ def home(
                     "p.price > 0 AND p.price <= 20 AND p.rating >= 4.0",
                     "p.rating DESC, p.reviews DESC",
                     limit,
+                    site_id=site_id,
+                    dedupe=False,
                 ),
             },
             {
@@ -593,13 +646,22 @@ def home(
                     "p.listed_days IS NOT NULL AND p.listed_days <= 365 AND p.reviews > 0",
                     "p.listed_days ASC, p.rating DESC",
                     limit,
+                    site_id=site_id,
+                    dedupe=False,
                 ),
             },
         ]
+        # COUNT(DISTINCT asin) 在 19 万行上要 100 秒以上，这里依赖唯一约束直接用 COUNT(*)
         total = conn.execute(
-            "SELECT COUNT(DISTINCT asin) FROM products WHERE image_url IS NOT NULL AND image_url <> ''"
+            """
+            SELECT COUNT(*) FROM amz_products
+            WHERE site_id = ? AND image_url IS NOT NULL AND image_url <> ''
+            """,
+            (site_id,),
         ).fetchone()[0]
-    return {"sections": sections, "source": "local-amz-catalog", "total": total}
+    payload = {"sections": sections, "source": "amz-products", "site_id": site_id, "total": total}
+    _HOME_CACHE[_home_key(site_id, limit)] = (time.monotonic(), payload)
+    return payload
 
 
 @router.get("/recommend/board", summary="Amazon 榜单推荐（Best Sellers / New Releases）")
@@ -619,20 +681,41 @@ async def recommend_board(
 
 
 @router.get("/discover/sources", summary="Amazon 探索大类")
-def discover_sources(_: TokenPayload = Depends(verify_token)) -> Any:
-    """返回采集快照中的 Amazon 一级大类及商品数量。"""
-    with _connect() as conn:
+def discover_sources(
+    site_id: int = Query(default=1, ge=1),
+    _: TokenPayload = Depends(verify_token),
+) -> Any:
+    """返回已采集商品的一级大类及商品数量（实时读采集库）。"""
+    cached = _cached_sources(site_id)
+    if cached is not None:
+        return cached
+    conn = _connect_user()
+    if conn is None:
+        return []
+    with conn:
         rows = conn.execute(
             """
             SELECT pc.category_name AS name, COUNT(DISTINCT pc.asin) AS count
-            FROM product_categories pc
-            JOIN products p ON p.asin = pc.asin
-            WHERE pc.level = 0 AND p.image_url IS NOT NULL AND p.image_url <> ''
+            FROM amz_product_categories pc
+            JOIN amz_products p ON p.asin = pc.asin AND p.site_id = pc.site_id
+            WHERE pc.site_id = ? AND pc.level = 0 AND pc.category_name <> ''
+              AND p.image_url IS NOT NULL AND p.image_url <> ''
             GROUP BY pc.category_name
             ORDER BY count DESC, name ASC
-            """
+            """,
+            (site_id,),
         ).fetchall()
-    return [{"name": row["name"], "count": row["count"]} for row in rows]
+    payload = [{"name": row["name"], "count": row["count"]} for row in rows]
+    _SOURCES_CACHE[site_id] = (time.monotonic(), payload)
+    return payload
+
+
+def _cached_sources(site_id: int) -> Optional[list[dict[str, Any]]]:
+    """一级大类数量短缓存，同时供大类列表复用做 total。"""
+    hit = _SOURCES_CACHE.get(site_id)
+    if hit and time.monotonic() - hit[0] < _AMZ_VIEW_CACHE_TTL:
+        return hit[1]
+    return None
 
 
 @router.get("/products/{asin}", summary="Amazon 单品详情")
@@ -822,6 +905,7 @@ def discover(
     page: int = Query(default=1, ge=1),
     count: int = Query(default=30, ge=1, le=100),
     sort: Literal["reviews", "rating", "price_asc", "price_desc", "newest"] = "reviews",
+    site_id: int = Query(default=1, ge=1),
 ) -> Any:
     """按大类分页返回商品，供探索页无限滚动使用。"""
     order_by = {
@@ -832,16 +916,35 @@ def discover(
         "newest": "p.listed_days ASC, p.reviews DESC",
     }[sort]
     offset = (page - 1) * count
-    with _connect() as conn:
-        products = _query_products(conn, limit=count, offset=offset, order_by=order_by, category=category)
-        total = conn.execute(
-            """
-            SELECT COUNT(DISTINCT p.asin)
-            FROM products p
-            JOIN product_categories pc ON pc.asin = p.asin
-            WHERE pc.level = 0 AND pc.category_name = ?
-              AND p.image_url IS NOT NULL AND p.image_url <> ''
-            """,
-            (category,),
-        ).fetchone()[0]
-    return {"category": category, "page": page, "count": count, "total": total, "items": products}
+    conn = _connect_user()
+    if conn is None:
+        return {"category": category, "page": page, "count": count, "total": 0, "items": [], "site_id": site_id}
+    with conn:
+        products = _query_products(
+            conn, limit=count, offset=offset, order_by=order_by, category=category, site_id=site_id
+        )
+        # 大类总数已由 /discover/sources 算过（同口径 DISTINCT asin），命中缓存就不再重扫
+        total = None
+        for source in _cached_sources(site_id) or []:
+            if source.get("name") == category:
+                total = int(source.get("count") or 0)
+                break
+        if total is None:
+            total = conn.execute(
+                """
+                SELECT COUNT(DISTINCT p.asin)
+                FROM amz_products p
+                JOIN amz_product_categories pc ON pc.asin = p.asin AND pc.site_id = p.site_id
+                WHERE pc.site_id = ? AND pc.level = 0 AND pc.category_name = ?
+                  AND p.image_url IS NOT NULL AND p.image_url <> ''
+                """,
+                (site_id, category),
+            ).fetchone()[0]
+    return {
+        "category": category,
+        "page": page,
+        "count": count,
+        "total": total,
+        "items": products,
+        "site_id": site_id,
+    }

@@ -245,7 +245,15 @@ watch(
 </script>
 
 <template>
-  <VNavigationDrawer v-model="open" location="end" temporary width="900" class="amz-detail-drawer">
+  <!--
+    用 VDialog（VOverlay 体系）而不是 VNavigationDrawer：
+    抽屉之所以会跑到页面顶部，是因为 VNavigationDrawer 是 position:absolute，
+    它会相对最近的定位祖先（页面滚动容器）定位，滚动到第二行商品再点，
+    抽屉就落在文档顶部了。VDialog 的内容会被挂到 body 级的 overlay 容器，
+    天然相对视口定位，且自带遮罩、ESC、点击外部关闭与焦点管理。
+  -->
+  <!-- content-class 会把 class 直接落在 .v-overlay__content 上；写在 class 上只会落到 .v-overlay 根节点 -->
+  <VDialog v-model="open" content-class="amz-detail-dialog" :scrim="true">
     <div class="amz-detail">
       <div class="amz-detail__header">
         <div class="amz-detail__eyebrow">AMAZON PRODUCT · {{ view?.asin || '—' }}</div>
@@ -512,42 +520,54 @@ watch(
         {{ error || '商品详情不可用' }}
       </VAlert>
     </div>
-  </VNavigationDrawer>
+  </VDialog>
 </template>
 
-<style scoped lang="scss">
-.amz-detail-drawer {
-  /* 抽屉渲染在页面容器里（父级有 composite 属性，fixed 相对父级定位），
-     所以用「视口高 - 顶栏高」限死高度，多余内容在抽屉内部滚动，不再被窗口裁掉 */
+<style lang="scss">
+/* 非 scoped：content-class 把 .amz-detail-dialog 落在 .v-overlay__content 上，元素不属于本组件作用域。
+   改成贴右侧满高的面板，滚动交给内部 .amz-detail，抽屉位置永远相对视口。
+   选择器刻意加上 .v-overlay 前缀，压过 Vuetify 自带 .v-dialog > .v-overlay__content 的居中/最大宽度。 */
+.v-overlay .v-overlay__content.amz-detail-dialog {
   display: flex;
   flex-direction: column;
-  align-self: flex-start;
-  block-size: auto !important;
-  max-block-size: calc(100dvh - var(--amz-drawer-top, 72px));
-  max-inline-size: 94vw;
+  align-self: stretch;
+  inline-size: min(900px, 96vw);
+  max-inline-size: min(900px, 96vw);
+  block-size: 100dvh;
+  max-block-size: 100dvh;
+  /* Vuetify 默认靠 inset:0 + margin:auto 居中，这里改成贴右边 */
+  inset-inline-start: auto;
+  inset-inline-end: 0;
+  margin-block: 0;
+  margin-inline: 0;
+  border-radius: 0;
+  background: rgb(var(--v-theme-surface));
+  box-shadow: -2px 0 24px rgba(0, 0, 0, 0.18);
   overflow: hidden;
 }
 
-.amz-detail-drawer :deep(.v-navigation-drawer__content) {
+@media (max-width: 600px) {
+  .v-overlay .v-overlay__content.amz-detail-dialog {
+    inline-size: 100vw;
+    max-inline-size: 100vw;
+  }
+}
+</style>
+
+<style scoped lang="scss">
+.amz-detail {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
+  box-sizing: border-box;
   min-block-size: 0;
-  block-size: auto;
+  /* 面板本身不滚动，滚动条在内容区，标题栏用 sticky 吸顶 */
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
-  background: rgb(var(--v-theme-surface));
-}
-
-.amz-detail {
-  display: flex;
-  flex: 0 0 auto;
-  flex-direction: column;
-  box-sizing: border-box;
-  min-block-size: 0;
   padding: 0 1.25rem calc(2rem + env(safe-area-inset-bottom, 0px));
+  background: rgb(var(--v-theme-surface));
 }
 
 .amz-detail__header {
