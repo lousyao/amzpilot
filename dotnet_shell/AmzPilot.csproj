@@ -1,0 +1,56 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!--
+      WinExe：GUI 程序，【不显示】黑色命令行窗口。
+      与用户参考的 Windows-MoviePilot 面板一致：双击即出控制台窗口。
+    -->
+    <OutputType>WinExe</OutputType>
+    <!--
+      net48 = .NET Framework 4.8。
+      选它而不是 net8.0 的原因：.NET Framework 4.8 是 Windows 10/11 自带的，
+      编译出的 exe 不含运行时 —— 只有几百 KB（net8 self-contained 要 59MB）。
+      目标机零依赖，与便携式发行理念一致。
+      ReferenceAssemblies 包让没有装 VS 的机器也能编译 net48。
+    -->
+    <TargetFramework>net48</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>AmzPilot</AssemblyName>
+    <RootNamespace>AmzPilot</RootNamespace>
+    <!-- 面板显示的版本号来自这里；CI 用 tag 覆盖（-p:Version=x.y.z） -->
+    <Version>1.6.0</Version>
+    <ApplicationHighDpiMode>SystemAware</ApplicationHighDpiMode>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- net48 不需要单文件打包与运行时自包含 -->
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 没有装 Visual Studio 的机器也能编译 net48 -->
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- .NET Framework 4.8 不在默认引用集里，需显式声明 -->
+    <Reference Include="System.Net.Http" />
+    <Reference Include="System.Web.Extensions" />
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
+  </ItemGroup>
+
+</Project>
+
+
+
+

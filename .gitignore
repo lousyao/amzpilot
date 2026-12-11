@@ -54,6 +54,17 @@ logs/
 shots/
 *.log
 
+# ── 发行版打包产物 ───────────────────────────────────────────────
+dotnet_shell/bin/
+dotnet_shell/obj/
+dist_shell/
+.build_backend/
+.deps_build/
+AmzPilot-backend.zip
+AmzPilot-deps.zip
+browsers.zip
+requirements.lock.txt
+
 # ── 编辑器 / 系统 ─────────────────────────────────────────────────
 .DS_Store
 Thumbs.db

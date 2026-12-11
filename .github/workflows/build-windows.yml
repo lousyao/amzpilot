@@ -1,0 +1,84 @@
+name: 构建 AMZPilot v2 发行版
+
+# exe 只构建一次：后续版本更新只换 AmzPilot-backend.zip（前端+后端代码），
+# 依赖包 AmzPilot-deps.zip 只在 pyproject/uv.lock 变化时重发。
+#
+# 触发：推送 v* 标签，或手动运行（手动时用 version 输入做草稿发布）
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号（如 v2.0.1）'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 设置 UTF-8
+        run: |
+          chcp 65001
+          "PYTHONIOENCODING=utf-8" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "PYTHONUTF8=1" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      # v2 后端要求 Python >= 3.14（见 backend/pyproject.toml）
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: 安装 uv
+        run: python -m pip install --upgrade uv
+
+      - name: 构建前端
+        working-directory: frontend
+        run: |
+          npm install --legacy-peer-deps --no-audit --no-fund
+          npm run build
+
+      - name: 安装后端依赖到打包目录
+        run: |
+          cd backend
+          uv export --frozen --no-emit-project --format requirements-txt -o ..\requirements.lock.txt
+          uv pip install --python python --target ..\.deps_build -r ..\requirements.lock.txt
+        shell: pwsh
+
+      - name: 打包后端包 + 依赖包 + exe
+        run: python build.py --all
+        shell: pwsh
+
+      - name: 创建 Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist_shell/AmzPilot.exe
+            AmzPilot-backend.zip
+            AmzPilot-deps.zip
+          generate_release_notes: true
+          body: |
+            ## AMZPilot v2（${{ github.ref_name }}）
+
+            Windows 免安装版：下载 `AmzPilot.exe` 放进任意目录双击即可。
+
+            - `AmzPilot.exe` —— 控制台外壳（几十 KB，内置自更新，一个版本只构建一次）
+            - `AmzPilot-backend.zip` —— 后端 + 前端（面板会自动下载，更新也换这个包）
+            - `AmzPilot-deps.zip` —— 第三方依赖（体积大，只有依赖升级时才需要重下）
+
+            访问入口：http://127.0.0.1:3555 （API 3556，由外壳反代）
