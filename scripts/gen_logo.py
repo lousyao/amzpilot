@@ -17,6 +17,7 @@ from PIL import Image, ImageDraw
 ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_PUBLIC = ROOT / "frontend" / "public"
 FRONTEND_IMAGES = ROOT / "frontend" / "src" / "assets" / "images"
+FRONTEND_SCRIPTS_ASSETS = ROOT / "frontend" / "scripts" / "assets"
 LAUNCHER = ROOT / "launcher"
 BACKEND = ROOT / "backend"
 
@@ -34,10 +35,12 @@ def s(v: float) -> int:
     return int(round(v * SCALE))
 
 
-def make_logo(size: int = 1024, padding_ratio: float = 0.0, mono: str | None = None) -> Image.Image:
+def make_logo(size: int = 1024, padding_ratio: float = 0.0, mono: str | None = None,
+              with_bg: bool = True) -> Image.Image:
     """绘制标志。padding_ratio 用于 PWA maskable（内容缩进安全区）。
 
     mono: None = 彩色版；'white' / 'black' = 单色版（透明底，用于深/浅背景）。
+    with_bg: False 时只画图形、不加圆角底，交给前端 MP 的 PWA 生成器套品牌底。
     """
     canvas = int(size * (1 + padding_ratio * 2))
     img = Image.new("RGBA", (canvas, canvas), (0, 0, 0, 0))
@@ -45,7 +48,7 @@ def make_logo(size: int = 1024, padding_ratio: float = 0.0, mono: str | None = N
     inner = size
 
     # 渐变圆角底
-    if mono is None:
+    if mono is None and with_bg:
         grad = Image.new("RGB", (1, inner), DARK_TOP)
         for y in range(inner):
             t = y / max(1, inner - 1)
@@ -71,6 +74,8 @@ def make_logo(size: int = 1024, padding_ratio: float = 0.0, mono: str | None = N
 
     d = ImageDraw.Draw(img)
     ring = (255, 255, 255, 41) if mono is None else ((255, 255, 255, 90) if mono == "white" else (0, 0, 0, 60))
+    if mono is None and not with_bg:
+        ring = (255, 255, 255, 60)
 
     # 罗盘环
     for r, width, alpha in ((64, 4, 41), (52, 2, 26)):
@@ -113,6 +118,12 @@ def main() -> None:
     master = make_logo(1024)
     mono_white = make_logo(1024, mono="white")
     mono_black = make_logo(1024, mono="black")
+
+    # 前端 MP 构建链的源图：透明底标志（npm run build 的 prebuild 会用它生成
+    # 全套 PWA 图标 / 启动图，并套上品牌深色底），必须与启动器 ico 同源。
+    transparent_src = make_logo(1024, with_bg=False)
+    transparent_src.save(FRONTEND_SCRIPTS_ASSETS / "moviepilot-logo-image2.png", "PNG", optimize=True)
+    transparent_src.save(FRONTEND_SCRIPTS_ASSETS / "moviepilot-logo-master.png", "PNG", optimize=True)
 
     # 浏览器标签 / PWA / iOS
     for name, size in {

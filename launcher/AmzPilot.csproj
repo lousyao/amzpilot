@@ -10,8 +10,8 @@
     <TargetFramework>net48</TargetFramework>
     <RootNamespace>AmzPilot</RootNamespace>
     <AssemblyName>AmzPilot</AssemblyName>
-    <Version>2.3.0</Version>
-    <FileVersion>2.3.0.0</FileVersion>
+    <Version>2.3.1</Version>
+    <FileVersion>2.3.1.0</FileVersion>
     <LangVersion>latest</LangVersion>
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
@@ -43,4 +43,5 @@
   </ItemGroup>
 
 </Project>
+
 
