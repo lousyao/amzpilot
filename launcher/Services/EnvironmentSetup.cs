@@ -121,21 +121,14 @@ namespace AmzPilot.Services
                     "https://api.github.com/repos/" + AppConfig.RepoSlug + "/releases?per_page=30", log, true, 30);
                 if (!string.IsNullOrEmpty(json))
                 {
-                    using (var doc = System.Text.Json.JsonDocument.Parse(json))
+                    // 用正则解析，避免引入 System.Text.Json（面板要保持几百 KB 不含额外依赖）
+                    var rx = new System.Text.RegularExpressions.Regex(
+                        "\"name\"\\s*:\\s*\"" + System.Text.RegularExpressions.Regex.Escape(asset) + "\"[\\s\\S]{0,600}?\"browser_download_url\"\\s*:\\s*\"([^\"]+)\"",
+                        System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                    var m = rx.Match(json);
+                    if (m.Success)
                     {
-                        foreach (var rel in doc.RootElement.EnumerateArray())
-                        {
-                            if (!rel.TryGetProperty("assets", out var assets)) continue;
-                            foreach (var a in assets.EnumerateArray())
-                            {
-                                if (!a.TryGetProperty("name", out var n)) continue;
-                                if (!string.Equals(n.GetString(), asset, StringComparison.OrdinalIgnoreCase)) continue;
-                                if (a.TryGetProperty("browser_download_url", out var u))
-                                {
-                                    return u.GetString();
-                                }
-                            }
-                        }
+                        return m.Groups[1].Value;
                     }
                 }
             }
@@ -205,7 +198,7 @@ namespace AmzPilot.Services
             try
             {
                 if (Directory.Exists(AppConfig.BACKEND_DIR)) Directory.Delete(AppConfig.BACKEND_DIR, true);
-                ZipFile.ExtractToDirectory(archive, AppConfig.BACKEND_DIR, true);
+                ZipFile.ExtractToDirectory(archive, AppConfig.BACKEND_DIR);
                 log.Info("后端程序包安装完成: " + AppConfig.BACKEND_DIR);
             }
             catch (Exception ex)
@@ -246,7 +239,7 @@ namespace AmzPilot.Services
             try
             {
                 log.Info("解压运行依赖包...");
-                ZipFile.ExtractToDirectory(archive, extractDir, true);
+                ZipFile.ExtractToDirectory(archive, extractDir);
                 MoveContents(extractDir, pyHome);
                 File.WriteAllText(marker, want);
                 log.Info("运行依赖包就绪（" + want + "）");
@@ -2072,3 +2065,4 @@ namespace AmzPilot.Services
         }
     }
 }
+

@@ -1,23 +1,42 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <!--
+    故意用 .NET Framework 4.8，和 developer-wlj/Windows-MoviePilot 一致：
+    Win10 1903+ / Win11 自带 4.8 运行时，产物只有一个约 500 KB 的 exe，
+    不需要打进 .NET 运行时（net8 自包含会变成 66 MB），也不需要用户另装运行时。
+  -->
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows</TargetFramework>
-    <UseWindowsForms>true</UseWindowsForms>
+    <TargetFramework>net48</TargetFramework>
     <RootNamespace>AmzPilot</RootNamespace>
     <AssemblyName>AmzPilot</AssemblyName>
-    <Version>2.1.0</Version>
+    <Version>2.2.0</Version>
+    <FileVersion>2.2.0.0</FileVersion>
     <LangVersion>latest</LangVersion>
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <SatelliteResourceLanguages>zh-Hans</SatelliteResourceLanguages>
-    <NoWarn>$(NoWarn);CS0168;CS0219;CS0618;CS8632;SYSLIB0014</NoWarn>
+    <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <Deterministic>true</Deterministic>
+    <NoWarn>$(NoWarn);CS0168;CS0219;CS0618;CS8632;SYSLIB0014;NETSDK1137</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.Net.Http" />
+    <Reference Include="System.Configuration" />
+  </ItemGroup>
+
+  <ItemGroup>
     <EmbeddedResource Include="app.ico" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 本机没有装 VS，用它提供 net48 引用程序集，编译期用、不进产物 -->
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
   </ItemGroup>
 
 </Project>

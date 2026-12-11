@@ -233,7 +233,7 @@ namespace AmzPilot.Services
                 string backup = AppConfig.BACKEND_DIR + ".bak";
                 if (Directory.Exists(backup)) Directory.Delete(backup, true);
                 if (Directory.Exists(AppConfig.BACKEND_DIR)) Directory.Move(AppConfig.BACKEND_DIR, backup);
-                ZipFile.ExtractToDirectory(archive, AppConfig.BACKEND_DIR, true);
+                ZipFile.ExtractToDirectory(archive, AppConfig.BACKEND_DIR);
                 if (AppConfig.GetBackendEntry() == null)
                 {
                     // 新包不完整：回滚旧版本
@@ -281,7 +281,7 @@ namespace AmzPilot.Services
             string extractDir = Path.Combine(AppConfig.TMP_DIR, "deps-" + Guid.NewGuid().ToString("N"));
             try
             {
-                ZipFile.ExtractToDirectory(archive, extractDir, true);
+                ZipFile.ExtractToDirectory(archive, extractDir);
                 foreach (string dir in Directory.GetDirectories(extractDir, "*", SearchOption.AllDirectories))
                 {
                     Directory.CreateDirectory(dir.Replace(extractDir, pyHome));
@@ -309,3 +309,4 @@ namespace AmzPilot.Services
         }
     }
 }
+

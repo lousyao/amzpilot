@@ -256,7 +256,8 @@ def build_browser_package(browser_dir: Path | None = None) -> Path:
 def build_shell(version: str) -> Path:
     """编译启动器（launcher，基于 Windows-MoviePilot 的服务管理面板）。
 
-    自包含单文件发布：目标机器不需要装 .NET 运行库，双击即用。
+    目标框架 .NET Framework 4.8（Win10 1903+/Win11 自带），产物只有一个 exe，
+    和 Windows-MoviePilot 的 485 KB 面板同级；不打包 .NET 运行时，所以不需要 publish。
     exe 只构建一次，后续版本迭代只换运行时后端包（AmzPilot-backend.zip）。
     """
     out = ROOT / "dist_shell"
@@ -264,18 +265,18 @@ def build_shell(version: str) -> Path:
         shutil.rmtree(out)
     out.mkdir(parents=True, exist_ok=True)
     cmd = [
-        "dotnet", "publish", str(ROOT / "launcher" / "AmzPilot.csproj"),
-        "-c", "Release", "-r", "win-x64", "--self-contained", "true",
-        "-p:PublishSingleFile=true", "-p:IncludeNativeLibrariesForSelfExtract=true",
-        "-p:EnableCompressionInSingleFile=true",
-        "-o", str(out), f"-p:Version={version.lstrip('vV')}",
+        "dotnet", "build", str(ROOT / "launcher" / "AmzPilot.csproj"),
+        "-c", "Release",
+        f"-p:Version={version.lstrip('vV')}",
     ]
     print("$ " + " ".join(cmd))
     result = subprocess.run(cmd, cwd=str(ROOT))
     if result.returncode != 0:
-        raise SystemExit("dotnet publish 失败")
+        raise SystemExit("dotnet build 失败")
+    built = ROOT / "launcher" / "bin" / "Release" / "net48" / "AmzPilot.exe"
     exe = out / "AmzPilot.exe"
-    print(f"完成 {exe}（{exe.stat().st_size / 1024 / 1024:.1f} MB，自包含单文件）")
+    shutil.copy2(built, exe)
+    print(f"完成 {exe}（{exe.stat().st_size / 1024:.0f} KB，.NET Framework 4.8）")
     return exe
 
 
@@ -309,3 +310,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
