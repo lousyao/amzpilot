@@ -224,9 +224,16 @@ namespace AmzPilot.Services
             string archive = Path.Combine(AppConfig.TMP_DIR, AppConfig.BackendAsset);
             Directory.CreateDirectory(AppConfig.TMP_DIR);
             log.Info("下载后端程序包（" + tag + "）...");
-            if (!EnvironmentSetup.HttpDownloadToFile(EnvironmentSetup.ResolveAssetUrl(AppConfig.BackendAsset, log), archive, log, false, 600))
+            // 优先按 tag 直链：releases/latest 有 CDN 缓存，刚发版时可能还指向上一版，
+            // 会出现"日志写已更新到新版本、文件其实是旧版本"的假升级。
+            string url = AssetUrl(AppConfig.BackendAsset, tag);
+            if (!EnvironmentSetup.HttpDownloadToFile(url, archive, log, false, 600))
             {
-                return false;
+                log.Warn("按 tag 直链下载失败，改为解析 Release 资产地址重试");
+                if (!EnvironmentSetup.HttpDownloadToFile(EnvironmentSetup.ResolveAssetUrl(AppConfig.BackendAsset, log), archive, log, false, 600))
+                {
+                    return false;
+                }
             }
             try
             {
@@ -237,6 +244,22 @@ namespace AmzPilot.Services
                 if (AppConfig.GetBackendEntry() == null)
                 {
                     // 新包不完整：回滚旧版本
+                    try { Directory.Delete(AppConfig.BACKEND_DIR, true); } catch { }
+                    if (Directory.Exists(backup)) Directory.Move(backup, AppConfig.BACKEND_DIR);
+                    return false;
+                }
+                // 版本校验：包内 VERSION 必须等于目标 tag，否则回滚（防止缓存旧包）
+                string want = tag.TrimStart('v', 'V');
+                string have = null;
+                try
+                {
+                    string versionFile = Path.Combine(AppConfig.BACKEND_DIR, AppConfig.VersionFileName);
+                    if (File.Exists(versionFile)) have = File.ReadAllText(versionFile).Trim().TrimStart('v', 'V');
+                }
+                catch { }
+                if (!string.IsNullOrEmpty(have) && !string.Equals(have, want, StringComparison.OrdinalIgnoreCase))
+                {
+                    log.Error("后端包版本不一致（下载到 " + have + "，目标 " + want + "），回滚并稍后重试");
                     try { Directory.Delete(AppConfig.BACKEND_DIR, true); } catch { }
                     if (Directory.Exists(backup)) Directory.Move(backup, AppConfig.BACKEND_DIR);
                     return false;
