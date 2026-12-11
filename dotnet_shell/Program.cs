@@ -70,7 +70,7 @@ namespace AmzPilot
                     RunCommand(cmd);
                     break;
                 default:
-                    Console.WriteLine("用法: AmzPilot.exe -c start|serve|stop|update");
+                    CliLog("用法: AmzPilot.exe -c start|serve|stop|update");
                     break;
             }
         }
@@ -81,53 +81,65 @@ namespace AmzPilot
             {
                 switch (cmd)
                 {
+                    case "serve":
                     case "start":
                         {
-                            foreach (var s in Runtime.PrepareEnvironment()) Console.WriteLine(s);
+                            foreach (var s in Runtime.PrepareEnvironment()) CliLog(s);
                             var py = Runtime.FindPython();
                             var entry = Runtime.FindBackendEntry();
                             if (py != null && entry != null)
                             {
                                 Runtime.StartBackend(py, entry);
+                                CliLog("后端进程已拉起：" + py);
                                 Runtime.StartBundledBrowser(out var bmsg);
-                                Console.WriteLine(bmsg ?? "");
-                                Console.WriteLine("服务已启动：" + Runtime.SiteUrl);
+                                CliLog(bmsg ?? "浏览器未启动");
+                                CliLog("服务地址：" + Runtime.SiteUrl);
                                 // serve：前台常驻（脚本/无界面场景），Ctrl+C 退出；
                                 // start：只负责拉起，退出后由面板继续托管前端服务。
                                 if (cmd == "serve")
                                 {
-                                    Console.WriteLine("前台常驻中，按 Ctrl+C 退出");
-                                    using (var wait = new System.Threading.ManualResetEvent(false))
-                                    {
-                                        Console.CancelKeyPress += (s, e) => { e.Cancel = true; wait.Set(); };
-                                        wait.WaitOne();
-                                    }
-                                    Runtime.StopBundledBrowser();
-                                    Runtime.StopBackend();
+                                    CliLog("前台常驻中（logs\\cli.log），Ctrl+C 退出");
+                                    try { Console.CancelKeyPress += (s, e) => { e.Cancel = true; }; } catch { }
+                                    System.Threading.Thread.Sleep(System.Threading.Timeout.Infinite);
                                 }
                             }
                             else
                             {
-                                if (py == null) Console.WriteLine(@"缺少便携版 Python：runtime\python\python.exe");
-                                if (entry == null) Console.WriteLine(@"缺少后端程序包：runtime\backend\amzpilot_backend.py");
-                                Console.WriteLine("运行环境未就绪");
+                                if (py == null) CliLog(@"缺少便携版 Python：runtime\python\python.exe");
+                                if (entry == null) CliLog(@"缺少后端程序包：runtime\backend\amzpilot_backend.py");
+                                CliLog("运行环境未就绪");
                             }
                             break;
                         }
                     case "stop":
                         Runtime.StopBundledBrowser();
                         Runtime.StopBackend();
-                        Console.WriteLine("服务已停止");
+                        CliLog("服务已停止");
                         break;
                     case "update":
-                        foreach (var s in Runtime.PrepareEnvironment(force: true)) Console.WriteLine(s);
+                        foreach (var s in Runtime.PrepareEnvironment(force: true)) CliLog(s);
                         break;
                 }
             }
             catch (Exception ex)
             {
-                Console.WriteLine("执行失败: " + ex.Message);
+                CliLog("执行失败: " + ex.Message);
             }
+        }
+
+        /// <summary>命令行模式的日志：exe 是 WinExe，没有控制台可看，统一写 logs\cli.log。</summary>
+        private static void CliLog(string message)
+        {
+            try
+            {
+                Console.WriteLine(message);
+                Directory.CreateDirectory(Runtime.LogDir);
+                File.AppendAllText(
+                    Path.Combine(Runtime.LogDir, "cli.log"),
+                    $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {message}{Environment.NewLine}",
+                    Encoding.UTF8);
+            }
+            catch { }
         }
     }
 

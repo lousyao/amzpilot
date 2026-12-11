@@ -66,10 +66,6 @@ def install_frontend(app: FastAPI) -> None:
         # 形如 api/... 的请求走到这里说明没有对应端点，保持 404 语义
         if full_path.startswith(("api/", "health/")):
             return Response(status_code=404)
-        # service worker 脚本不存在时必须真 404，绝不能把 index.html 当成 JS 返回：
-        # 浏览器会把 HTML 当 SW 解析失败，旧 SW 反而永久残留，表现为“界面回滚到旧版”。
-        if full_path.split("?")[0] in {"service-worker.js", "sw.js", "dev-sw.js"}:
-            return Response(status_code=404, headers={"Cache-Control": "no-store"})
         candidate = (dist / full_path).resolve()
         try:
             candidate.relative_to(dist.resolve())
@@ -77,5 +73,9 @@ def install_frontend(app: FastAPI) -> None:
             return Response(status_code=404)
         if candidate.is_file():
             return FileResponse(candidate)
+        # 服务脚本体不存在时必须返回真 404，绝不能让 index.html 冒充 SW：
+        # 浏览器会把 HTML 当脚本解析失败，旧 SW 反而永久残留，表现为“界面回滚到旧版”。
+        if full_path.split("?")[0] in {"service-worker.js", "sw.js", "dev-sw.js"}:
+            return Response(status_code=404, headers={"Cache-Control": "no-store"})
         # SPA 回退
         return FileResponse(index_file, headers={"Cache-Control": "no-cache"})
