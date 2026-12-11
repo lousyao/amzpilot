@@ -1,0 +1,27 @@
+schema_version = 1
+id = "AppPushModule"
+kind = "host_module"
+entrypoint = "app.modules.apppush:AppPushModule"
+depends_on = []
+
+[metadata]
+name = "AppPush"
+type = "notification"
+subtype = "AppPush"
+priority = 7
+
+channel_api_version = 1
+channel_extension = "app.modules.apppush.channel:AppPushPlatform"
+
+channel_interaction = false
+
+[activation]
+policy = "when_configured"
+watch = ["Notifications", "ChannelSettings"]
+
+[activation.selector]
+kind = "system_config_item"
+key = "Notifications"
+match_field = "type"
+match_value = "apppush"
+enabled_field = "enabled"

@@ -1,0 +1,63 @@
+# ── 依赖与构建产物 ────────────────────────────────────────────────
+.venv/
+**/.venv/
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+backend/frontend-dist/*
+!backend/frontend-dist/.gitkeep
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.so
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.pylint.d/
+coverage.xml
+coverage.json
+htmlcov/
+.pnpm-store/
+
+# ── 运行期数据：登录态、Cookie、采集缓存、商品库 ──────────────────
+# config 下是 user.db、app.env、Chromium 用户目录（内含 Amazon/1688 登录 Cookie），
+# 一律不进仓库；仅保留类目模板。
+backend/config/*
+!backend/config/category.yaml
+backend/data/
+backend/database/
+backend/.runtime/
+backend/public/
+backend/app/config/
+backend/app/application/site/*.bin
+backend/app/helper/*.bin
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# ── 本地环境与密钥 ────────────────────────────────────────────────
+.env
+.env.*
+backend/.moviepilot.env
+*.pem
+*.key
+*.p12
+secrets/
+.gitea/
+
+# ── 本地日志、验收截图、开发脚本（内含测试账号口令） ──────────────
+logs/
+shots/
+*.log
+
+# ── 编辑器 / 系统 ─────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+*.swp

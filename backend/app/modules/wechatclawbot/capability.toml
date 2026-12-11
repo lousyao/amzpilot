@@ -1,0 +1,27 @@
+schema_version = 1
+id = "WechatClawBotModule"
+kind = "host_module"
+entrypoint = "app.modules.wechatclawbot:WechatClawBotModule"
+depends_on = []
+
+[metadata]
+name = "微信 ClawBot"
+type = "notification"
+subtype = "WechatClawBot"
+priority = 2
+
+channel_api_version = 1
+channel_extension = "app.modules.wechatclawbot.channel:WechatClawBotPlatform"
+
+channel_interaction = true
+
+[activation]
+policy = "when_configured"
+watch = ["Notifications", "ChannelSettings"]
+
+[activation.selector]
+kind = "system_config_item"
+key = "Notifications"
+match_field = "type"
+match_value = "wechatclawbot"
+enabled_field = "enabled"

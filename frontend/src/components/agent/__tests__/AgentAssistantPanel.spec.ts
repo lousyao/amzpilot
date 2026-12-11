@@ -1,0 +1,3597 @@
+import { flushPromises, shallowMount } from '@vue/test-utils'
+import { defineComponent, h } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import AgentAssistantPanel from '@/components/agent/AgentAssistantPanel.vue'
+
+const displayState = vi.hoisted(() => ({ mdAndDown: { value: true } }))
+const identityState = vi.hoisted(() => ({
+  auth: null as unknown as { token: string | null },
+  user: null as unknown as { getUserName: string; getUserID: number; superUser: boolean },
+}))
+
+vi.mock('vue-i18n', () => ({
+  useI18n: () => ({ t: (key: string) => key }),
+}))
+
+vi.mock('vuetify', () => ({
+  useDisplay: () => displayState,
+}))
+
+vi.mock('@/stores', async () => {
+  const { reactive } = await import('vue')
+  identityState.auth = reactive({ token: 'account-a-token' })
+  identityState.user = reactive({ getUserName: 'Tester', getUserID: 42, superUser: false })
+  return {
+    useAuthStore: () => identityState.auth,
+    useUserStore: () => identityState.user,
+  }
+})
+
+vi.mock('@/plugins/i18n', () => ({
+  getCurrentLocale: () => 'zh-CN',
+}))
+
+vi.mock('@/api', () => {
+  /** 与生产客户端一致，只接受 success/message/data 三个顶层字段。 */
+  function isApiResponse(payload: unknown) {
+    const keys = payload && typeof payload === 'object' && !Array.isArray(payload) ? Object.keys(payload) : []
+    return (
+      keys.length === 3 &&
+      keys.every(key => key === 'success' || key === 'message' || key === 'data') &&
+      typeof (payload as { success?: unknown }).success === 'boolean' &&
+      typeof (payload as { message?: unknown }).message === 'string' &&
+      Object.hasOwn(payload as object, 'data')
+    )
+  }
+
+  /** 让组件单测继续通过 fetch 控制网络，同时模拟生产 DataApiClient 的严格解包语义。 */
+  async function request(path: string, init: RequestInit = {}) {
+    const response = await fetch(`/api/v1/${path}`, init)
+    const payload = await response.json()
+
+    if (!isApiResponse(payload)) throw new Error('Invalid API response envelope')
+    if (!response.ok || !payload.success) throw new Error(payload.message || 'API request failed')
+    return payload.data
+  }
+
+  return {
+    default: {
+      delete: (path: string) => request(path, { method: 'DELETE' }),
+      get: (path: string) => request(path),
+      post: (path: string, data?: unknown) =>
+        request(path, {
+          method: 'POST',
+          body: data instanceof FormData ? data : data === undefined ? undefined : JSON.stringify(data),
+        }),
+      put: (path: string, data?: unknown) =>
+        request(path, {
+          method: 'PUT',
+          body: data === undefined ? undefined : JSON.stringify(data),
+        }),
+    },
+    isApiResponse,
+  }
+})
+
+interface MockServerSession {
+  session_id: string
+  client_session_id: string
+  updated_at: string
+  is_processing: boolean
+  messages: Array<Record<string, unknown>>
+}
+
+interface SyntheticSseFrame {
+  eventName?: string
+  data: unknown
+}
+
+const agentMarkdownContentStub = {
+  props: ['content', 'variant'],
+  template:
+    "<div :class=\"variant === 'choice' ? 'agent-assistant-choice__prompt' : 'agent-assistant-message__bubble'\">{{ content }}</div>",
+}
+
+// 构造符合 Agent 标准响应包装的 fetch 返回值。
+function createAgentResponse(data: unknown) {
+  return {
+    json: vi.fn().mockResolvedValue({ success: true, message: '', data }),
+    ok: true,
+  } as unknown as Response
+}
+
+// 构造业务失败或协议异常响应。
+function createAgentEnvelopeResponse(payload: Record<string, unknown>, ok = true) {
+  return {
+    json: vi.fn().mockResolvedValue(payload),
+    ok,
+  } as unknown as Response
+}
+
+function legacySseFrame(data: Record<string, unknown>): SyntheticSseFrame {
+  return { data }
+}
+
+function protectedSseFrame(data: Record<string, unknown>): SyntheticSseFrame {
+  return { eventName: 'interaction-protected', data }
+}
+
+function createAgentStreamResponse(frames: SyntheticSseFrame[], headers: Record<string, string> = {}) {
+  const body = frames
+    .map(frame => `${frame.eventName ? `event: ${frame.eventName}\n` : ''}data: ${JSON.stringify(frame.data)}\n\n`)
+    .join('')
+
+  return new Response(body, {
+    status: 200,
+    headers: { 'Content-Type': 'text/event-stream', ...headers },
+  })
+}
+
+function createRawAgentStreamResponse(body: string) {
+  return new Response(body, {
+    status: 200,
+    headers: { 'Content-Type': 'text/event-stream' },
+  })
+}
+
+function createControllableAgentStream() {
+  const encoder = new TextEncoder()
+  let streamController: ReadableStreamDefaultController<Uint8Array>
+  const response = new Response(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        streamController = controller
+      },
+    }),
+    { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+  )
+
+  return {
+    response,
+    emit(frame: SyntheticSseFrame) {
+      const block = `${frame.eventName ? `event: ${frame.eventName}\n` : ''}data: ${JSON.stringify(frame.data)}\n\n`
+      streamController.enqueue(encoder.encode(block))
+    },
+    close() {
+      streamController.close()
+    },
+    fail(error: Error) {
+      streamController.error(error)
+    },
+  }
+}
+
+function createDeferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void
+  const promise = new Promise<T>(resolvePromise => {
+    resolve = resolvePromise
+  })
+
+  return { promise, resolve }
+}
+
+const slotContainerStub = { template: '<div><slot /></div>' }
+const menuStub = defineComponent({
+  setup(_props, { slots }) {
+    return () => h('div', [slots.activator?.({ props: {} }), slots.default?.()])
+  },
+})
+const virtualScrollStub = defineComponent({
+  props: { items: { type: Array, default: () => [] } },
+  setup(props, { slots }) {
+    return () =>
+      h(
+        'div',
+        props.items.map(item => slots.default?.({ item, itemRef: () => undefined })),
+      )
+  },
+})
+
+function mountPanel(props: Record<string, unknown> = {}) {
+  return shallowMount(AgentAssistantPanel, {
+    props: { modelValue: true, ...props },
+    global: {
+      stubs: {
+        VDialog: slotContainerStub,
+        AgentPetAvatar: false,
+        AgentMarkdownContent: agentMarkdownContentStub,
+        IconBtn: { template: '<button><slot /></button>' },
+        PerfectScrollbar: { template: '<div><slot /></div>' },
+        VAlert: { template: '<div class="v-alert-stub"><slot /></div>' },
+        VCard: slotContainerStub,
+        VInfiniteScroll: slotContainerStub,
+        VIcon: true,
+        VMenu: menuStub,
+        VVirtualScroll: virtualScrollStub,
+      },
+    },
+  })
+}
+
+describe('AgentAssistantPanel stream recovery', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    localStorage.clear()
+    identityState.auth.token = 'account-a-token'
+    identityState.user.getUserID = 42
+    identityState.user.getUserName = 'Tester'
+    identityState.user.superUser = false
+  })
+
+  afterEach(() => {
+    displayState.mdAndDown.value = true
+    vi.useRealTimers()
+  })
+
+  it('never adopts legacy unscoped state or another account history', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => createAgentResponse([])),
+    )
+    const privateState = JSON.stringify({
+      sessionId: 'account-a-session',
+      messages: [
+        { id: 'private-a', role: 'user', content: 'account A private text', createdAt: Date.now(), status: 'done' },
+      ],
+    })
+    localStorage.setItem('moviepilot-agent-assistant-state', privateState)
+    localStorage.setItem('moviepilot-agent-assistant-state:user:7', privateState)
+    const wrapper = mountPanel()
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('account A private text')
+    expect(localStorage.getItem('moviepilot-agent-assistant-state')).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('restores only the current account namespace and clears visible state synchronously on logout', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => createAgentResponse([])),
+    )
+    localStorage.setItem(
+      'moviepilot-agent-assistant-state:user:42',
+      JSON.stringify({
+        sessionId: 'account-a-session',
+        messages: [
+          {
+            id: 'private-a',
+            role: 'user',
+            content: 'current account private text',
+            createdAt: Date.now(),
+            status: 'done',
+          },
+        ],
+      }),
+    )
+    const wrapper = mountPanel()
+    await flushPromises()
+    expect(wrapper.text()).toContain('current account private text')
+    identityState.auth.token = null
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('current account private text')
+    wrapper.unmount()
+  })
+
+  it('aborts old streams and ignores late stream/history replies after the identity changes', async () => {
+    const stream = createControllableAgentStream()
+    const history = createDeferred<Response>()
+    let historyRequests = 0
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/message/agent/stream') && init?.method === 'POST') return stream.response
+      if (String(input).includes('/message/agent/sessions?') && ++historyRequests === 1) return history.promise
+      return createAgentResponse([])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mountPanel()
+    await wrapper.get('textarea').setValue('private A request')
+    await wrapper.get('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    const streamCall = fetchMock.mock.calls.find(([input]) => String(input).endsWith('/message/agent/stream'))
+    identityState.auth.token = null
+    identityState.user.getUserID = 7
+    identityState.auth.token = 'account-b-token'
+    await flushPromises()
+    expect((streamCall?.[1] as RequestInit | undefined)?.signal?.aborted).toBe(true)
+    const nextAccountPanel = mountPanel()
+    await flushPromises()
+    stream.emit(legacySseFrame({ type: 'delta', content: 'late A reply' }))
+    stream.emit(legacySseFrame({ type: 'done' }))
+    stream.close()
+    history.resolve(
+      createAgentResponse([
+        { session_id: 'web-agent:A', title: 'late private A history', updated_at: new Date().toISOString() },
+      ]),
+    )
+    await flushPromises()
+    expect(nextAccountPanel.text()).not.toContain('private A request')
+    expect(nextAccountPanel.text()).not.toContain('late private A history')
+    expect(nextAccountPanel.text()).not.toContain('late A reply')
+    expect(wrapper.text()).not.toContain('private A request')
+    expect(wrapper.text()).not.toContain('late A reply')
+    expect(localStorage.getItem('moviepilot-agent-assistant-state:user:7') || '').not.toContain('late A')
+    expect(localStorage.getItem('moviepilot-agent-assistant-history:user:7') || '').not.toContain('late private A')
+    expect(fetchMock.mock.calls.filter(([input]) => String(input).includes('/display'))).toHaveLength(0)
+    wrapper.unmount()
+    nextAccountPanel.unmount()
+  })
+
+  it('revokes a replaced nonempty authentication token even before user information changes', async () => {
+    const stream = createControllableAgentStream()
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/message/agent/stream') && init?.method === 'POST') return stream.response
+      return createAgentResponse([])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mountPanel()
+    await wrapper.get('textarea').setValue('old authenticated request')
+    await wrapper.get('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    identityState.auth.token = 'replacement-nonempty-token'
+    await flushPromises()
+    const call = fetchMock.mock.calls.find(([path]) => String(path).endsWith('/message/agent/stream'))
+    expect(call?.[1]?.signal?.aborted).toBe(true)
+    stream.emit(legacySseFrame({ type: 'delta', content: 'late old authentication reply' }))
+    stream.close()
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('old authenticated request')
+    expect(wrapper.text()).not.toContain('late old authentication reply')
+    expect(fetchMock.mock.calls.filter(([path]) => String(path).endsWith('/display'))).toHaveLength(0)
+    wrapper.unmount()
+  })
+
+  it('does not start a stream with an old attachment after account disposal', async () => {
+    const upload = createDeferred<Response>()
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/message/agent/upload') && init?.method === 'POST') return upload.promise
+      return createAgentResponse([])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mountPanel()
+    const fileInput = wrapper.get('input[type="file"]')
+    Object.defineProperty(fileInput.element, 'files', {
+      configurable: true,
+      value: [new File(['private A attachment'], 'private.txt', { type: 'text/plain' })],
+    })
+    await fileInput.trigger('change')
+    await wrapper.get('textarea').setValue('private A question')
+    await wrapper.get('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    wrapper.unmount()
+    identityState.user.getUserID = 7
+    identityState.auth.token = 'account-b-token'
+    upload.resolve(createAgentResponse({ ref: 'private-a-ref', url: '/private-a', name: 'private.txt' }))
+    await flushPromises()
+    expect(fetchMock.mock.calls.filter(([input]) => String(input).endsWith('/message/agent/stream'))).toHaveLength(0)
+    expect(localStorage.getItem('moviepilot-agent-assistant-state:user:7')).toBeNull()
+  })
+
+  it('exposes unique semantic controls for file attachments and messages', () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => createAgentResponse([])),
+    )
+    const wrapper = mountPanel()
+    const fileInput = wrapper.get('input[type="file"]')
+    const messageInput = wrapper.get('textarea')
+    const attachButton = wrapper.get('.agent-assistant-attach')
+
+    expect(fileInput.attributes('id')).toMatch(/^agent-assistant-file-input-/)
+    expect(fileInput.attributes('name')).toBe('attachments')
+    expect(messageInput.attributes('id')).toMatch(/^agent-assistant-message-input-/)
+    expect(messageInput.attributes('name')).toBe('message')
+    expect(fileInput.attributes('id')).not.toBe(messageInput.attributes('id'))
+    expect(attachButton.attributes('aria-controls')).toBe(fileInput.attributes('id'))
+
+    wrapper.unmount()
+  })
+
+  it('releases a late microphone grant after the panel closes without recording or uploading', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => createAgentResponse([])),
+    )
+    const permission = createDeferred<MediaStream>()
+    const stop = vi.fn()
+    const getUserMedia = vi.fn(() => permission.promise)
+    const recorder = vi.fn()
+    vi.stubGlobal('MediaRecorder', recorder)
+    const originalDevices = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices')
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia } })
+    const wrapper = mountPanel()
+    try {
+      await wrapper.get('.agent-assistant-record').trigger('click')
+      await wrapper.get('.agent-assistant-record').trigger('click')
+      expect(getUserMedia).toHaveBeenCalledTimes(1)
+      await wrapper.setProps({ modelValue: false })
+      permission.resolve({ getTracks: () => [{ stop }] } as unknown as MediaStream)
+      await flushPromises()
+      expect(stop).toHaveBeenCalledOnce()
+      expect(recorder).not.toHaveBeenCalled()
+      expect(wrapper.find('.agent-assistant-record.is-recording').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+      if (originalDevices) Object.defineProperty(navigator, 'mediaDevices', originalDevices)
+      else Reflect.deleteProperty(navigator, 'mediaDevices')
+    }
+  })
+
+  it('sends Safari mp4 recording as an m4a audio reference and releases the microphone', async () => {
+    const stop = vi.fn()
+    const stream = { getTracks: () => [{ stop }] } as unknown as MediaStream
+    const originalDevices = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices')
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: vi.fn(async () => stream) },
+    })
+    /** 用 Safari 的 MP4 能力驱动真实组件录音完成路径，文件仍走原附件上传接口。 */
+    class Recorder {
+      static isTypeSupported = (type: string) => type === 'audio/mp4'
+      mimeType = 'audio/mp4'
+      state = 'inactive'
+      ondataavailable?: (event: { data: Blob }) => void
+      onstop?: () => void
+      onerror?: () => void
+      /** 模拟媒体流进入录音状态。 */
+      start() {
+        this.state = 'recording'
+      }
+      /** 完成录音后交付非空音频，组件负责上传与分派。 */
+      stop() {
+        this.state = 'inactive'
+        this.ondataavailable?.({ data: new Blob(['synthetic-audio'], { type: this.mimeType }) })
+        this.onstop?.()
+      }
+    }
+    vi.stubGlobal('MediaRecorder', Recorder)
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/message/agent/upload') && init?.method === 'POST') {
+        return createAgentResponse({ ref: 'voice-ref', url: '/audio.m4a', kind: 'audio', mime_type: 'audio/mp4' })
+      }
+      if (String(input).endsWith('/message/agent/stream')) {
+        return createAgentStreamResponse([legacySseFrame({ type: 'done' })])
+      }
+      return createAgentResponse([])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mountPanel()
+    try {
+      await wrapper.get('.agent-assistant-record').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('.agent-assistant-record').classes()).toContain('is-recording')
+      await wrapper.get('.agent-assistant-record').trigger('click')
+      await flushPromises()
+      const upload = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/message/agent/upload'))
+      const file = (upload?.[1]?.body as FormData).get('file') as File
+      expect(file.name).toMatch(/^voice-\d+\.m4a$/)
+      expect(file.type).toBe('audio/mp4')
+      expect(file.size).toBeGreaterThan(0)
+      const request = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/message/agent/stream'))
+      expect(JSON.parse(String(request?.[1]?.body))).toMatchObject({ audio_refs: ['voice-ref'], files: [] })
+      expect(stop).toHaveBeenCalledOnce()
+    } finally {
+      wrapper.unmount()
+      if (originalDevices) Object.defineProperty(navigator, 'mediaDevices', originalDevices)
+      else Reflect.deleteProperty(navigator, 'mediaDevices')
+    }
+  })
+
+  it('cancels an active microphone stream when the panel is closed', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => createAgentResponse([])),
+    )
+    const stop = vi.fn()
+    const recorderStop = vi.fn()
+    const originalDevices = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices')
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: vi.fn(async () => ({ getTracks: () => [{ stop }] })) },
+    })
+    /** 关闭面板必须取消录音，不能通过 stop 回调自动发送。 */
+    class Recorder {
+      static isTypeSupported = () => true
+      state = 'recording'
+      onstop?: () => void
+      /** 开始状态由此有限夹具直接声明。 */
+      start() {}
+      /** 只记录取消调用，验证组件已移除自动发送回调。 */
+      stop() {
+        recorderStop(this.onstop)
+      }
+    }
+    vi.stubGlobal('MediaRecorder', Recorder)
+    const wrapper = mountPanel()
+    try {
+      await wrapper.get('.agent-assistant-record').trigger('click')
+      await flushPromises()
+      await wrapper.setProps({ modelValue: false })
+      expect(recorderStop).toHaveBeenCalledWith(null)
+      expect(stop).toHaveBeenCalledOnce()
+    } finally {
+      wrapper.unmount()
+      if (originalDevices) Object.defineProperty(navigator, 'mediaDevices', originalDevices)
+      else Reflect.deleteProperty(navigator, 'mediaDevices')
+    }
+  })
+
+  it('renders thinking as an ordered standalone row after existing assistant content', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => createAgentResponse([])),
+    )
+    localStorage.setItem(
+      'moviepilot-agent-assistant-state:user:42',
+      JSON.stringify({
+        sessionId: 'web-agent:thinking-row',
+        messages: [
+          {
+            id: 'assistant-thinking-row',
+            role: 'assistant',
+            content: '前一段回复',
+            createdAt: Date.now(),
+            status: 'streaming',
+            tools: [],
+            segments: [{ type: 'text', content: '前一段回复' }],
+            attachments: [],
+            choices: [],
+            thinking: true,
+            thinking_started_at: Date.now(),
+            thinking_elapsed_ms: 0,
+          },
+        ],
+      }),
+    )
+
+    const wrapper = mountPanel()
+    await vi.advanceTimersByTimeAsync(0)
+    await flushPromises()
+
+    const segments = wrapper.get('.agent-assistant-segments')
+    const children = [...segments.element.children]
+    expect(children[0].className).toContain('agent-assistant-message__bubble')
+    expect(children[1].className).toContain('agent-assistant-thinking')
+    expect(segments.findAll('.agent-assistant-thinking__dots span')).toHaveLength(3)
+    expect(segments.get('.agent-assistant-thinking').text()).toContain('agentAssistant.thinking')
+
+    wrapper.unmount()
+  })
+
+  it('ends the thinking row and freezes its duration when generation is stopped', async () => {
+    const primaryStream = createControllableAgentStream()
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/message/agent/stream') && init?.method === 'POST') {
+        return primaryStream.response
+      }
+
+      return createAgentResponse([])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const wrapper = mountPanel()
+    await wrapper.find('textarea').setValue('停止思考计时')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    primaryStream.emit(legacySseFrame({ type: 'delta', content: '已开始处理' }))
+    primaryStream.emit(
+      legacySseFrame({
+        type: 'thinking',
+        status: 'running',
+        started_at: Date.now(),
+      }),
+    )
+    await flushPromises()
+    expect(wrapper.find('.agent-assistant-thinking').exists()).toBe(true)
+
+    await vi.advanceTimersByTimeAsync(2000)
+    await flushPromises()
+    expect(wrapper.find('.agent-assistant-thinking').text()).toContain('2s')
+
+    await wrapper.find('.agent-assistant-stop').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('.agent-assistant-thinking').exists()).toBe(false)
+    const stoppedSnapshot = JSON.parse(localStorage.getItem('moviepilot-agent-assistant-state:user:42') || '{}')
+    const stoppedAssistant = stoppedSnapshot.messages.find((message: { role: string }) => message.role === 'assistant')
+    expect(stoppedAssistant).toMatchObject({ status: 'done', thinking: false })
+    const stoppedElapsedMs = stoppedAssistant.thinkingElapsedMs
+
+    await vi.advanceTimersByTimeAsync(3000)
+    await flushPromises()
+    expect(wrapper.find('.agent-assistant-thinking').exists()).toBe(false)
+    expect(
+      JSON.parse(localStorage.getItem('moviepilot-agent-assistant-state:user:42') || '{}').messages.find(
+        (message: { role: string }) => message.role === 'assistant',
+      ).thinkingElapsedMs,
+    ).toBe(stoppedElapsedMs)
+
+    primaryStream.emit(legacySseFrame({ type: 'done' }))
+    primaryStream.close()
+    await flushPromises()
+    wrapper.unmount()
+  })
+
+  it('accepts a steering message while the primary Agent stream is still running', async () => {
+    const primaryStream = createControllableAgentStream()
+    let streamCalls = 0
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.endsWith('/message/agent/stream') && init?.method === 'POST') {
+        streamCalls += 1
+        if (streamCalls === 1) return primaryStream.response
+
+        return createAgentStreamResponse(
+          [
+            legacySseFrame({ type: 'start', session_id: 'web-agent:steering' }),
+            legacySseFrame({
+              type: 'steering',
+              status: 'queued',
+              message_id: 'steering-1',
+              content: '补充检查下载目录',
+            }),
+            legacySseFrame({ type: 'done' }),
+          ],
+          { 'X-MoviePilot-Agent-Control': 'steering' },
+        )
+      }
+
+      return createAgentResponse([])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const wrapper = mountPanel()
+    await wrapper.find('textarea').setValue('开始检查下载任务')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    expect(wrapper.find('.agent-assistant-stop').exists()).toBe(true)
+    expect(wrapper.find('textarea').attributes('disabled')).toBeUndefined()
+
+    await wrapper.find('textarea').setValue('补充检查下载目录')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    expect(streamCalls).toBe(2)
+    const steeringCall = fetchMock.mock.calls.filter(([input]) => String(input).endsWith('/message/agent/stream'))[1]
+    expect(JSON.parse(String(steeringCall?.[1]?.body || '{}'))).toMatchObject({
+      text: '补充检查下载目录',
+      session_id: expect.any(String),
+    })
+    expect(wrapper.text()).toContain('agentAssistant.steeringQueued')
+    const queuedMessage = wrapper
+      .findAll('.agent-assistant-message--user')
+      .find(message => message.text().includes('补充检查下载目录'))
+    expect(queuedMessage).toBeDefined()
+    expect(
+      JSON.parse(localStorage.getItem('moviepilot-agent-assistant-state:user:42') || '{}').messages,
+    ).toContainEqual(
+      expect.objectContaining({
+        content: '补充检查下载目录',
+        steeringMessageId: 'steering-1',
+        steeringStatus: 'queued',
+      }),
+    )
+
+    primaryStream.emit(
+      legacySseFrame({
+        type: 'steering',
+        status: 'applied',
+        message_id: 'steering-1',
+        content: '补充检查下载目录',
+        display_message: {
+          role: 'user',
+          content: '补充检查下载目录',
+          attachments: [],
+        },
+      }),
+    )
+    await flushPromises()
+    expect(wrapper.text()).toContain('agentAssistant.steeringApplied')
+    expect(
+      JSON.parse(localStorage.getItem('moviepilot-agent-assistant-state:user:42') || '{}').messages,
+    ).toContainEqual(expect.objectContaining({ content: '补充检查下载目录', steeringStatus: 'applied' }))
+
+    primaryStream.emit(legacySseFrame({ type: 'done' }))
+    primaryStream.close()
+    await flushPromises()
+    expect(wrapper.find('.agent-assistant-stop').exists()).toBe(false)
+    const displaySaveCall = fetchMock.mock.calls.find(([input]) => String(input).includes('/display'))
+    expect(JSON.parse(String(displaySaveCall?.[1]?.body || '{}')).messages).toContainEqual(
+      expect.objectContaining({ steering_message_id: 'steering-1' }),
+    )
+    wrapper.unmount()
+  })
+
+  it('keeps structured tool lifecycle states independent while a stream is active', async () => {
+    const primaryStream = createControllableAgentStream()
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/message/agent/stream') && init?.method === 'POST') {
+        return primaryStream.response
+      }
+
+      return createAgentResponse([])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const wrapper = mountPanel()
+    await wrapper.find('textarea').setValue('检查媒体状态')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    primaryStream.emit(legacySseFrame({ type: 'delta', content: '正在检查：' }))
+    primaryStream.emit(
+      legacySseFrame({
+        type: 'tool',
+        status: 'running',
+        tool_id: 'tool-search',
+        tool_name: 'search',
+        message: '搜索媒体',
+      }),
+    )
+    primaryStream.emit(
+      legacySseFrame({
+        type: 'tool',
+        status: 'running',
+        tool_id: 'tool-download',
+        tool_name: 'download',
+        message: '检查下载器',
+      }),
+    )
+    primaryStream.emit(legacySseFrame({ type: 'tool', status: 'done', tool_id: 'tool-search' }))
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushPromises()
+
+    const activeSnapshot = JSON.parse(localStorage.getItem('moviepilot-agent-assistant-state:user:42') || '{}')
+    const activeAssistant = activeSnapshot.messages.find((message: { role: string }) => message.role === 'assistant')
+    expect(activeAssistant.tools).toEqual([
+      expect.objectContaining({ id: 'tool-search', status: 'done' }),
+      expect.objectContaining({ id: 'tool-download', status: 'running' }),
+    ])
+    expect(wrapper.findAll('.agent-assistant-tool')).toHaveLength(2)
+    expect(wrapper.text()).toContain('搜索媒体')
+    expect(wrapper.text()).toContain('检查下载器')
+
+    primaryStream.emit(legacySseFrame({ type: 'tool', status: 'done', tool_id: 'tool-download' }))
+    primaryStream.emit(legacySseFrame({ type: 'done' }))
+    primaryStream.close()
+    await flushPromises()
+
+    const finishedSnapshot = JSON.parse(localStorage.getItem('moviepilot-agent-assistant-state:user:42') || '{}')
+    const finishedAssistant = finishedSnapshot.messages.find(
+      (message: { role: string }) => message.role === 'assistant',
+    )
+    expect(finishedAssistant.tools).toEqual([
+      expect.objectContaining({ id: 'tool-search', status: 'done' }),
+      expect.objectContaining({ id: 'tool-download', status: 'done' }),
+    ])
+    wrapper.unmount()
+  })
+
+  it('renders an accepted steering message between the assistant segments that surround it', async () => {
+    const primaryStream = createControllableAgentStream()
+    let streamCalls = 0
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/message/agent/stream') && init?.method === 'POST') {
+        streamCalls += 1
+        if (streamCalls === 1) return primaryStream.response
+
+        return createAgentStreamResponse(
+          [
+            legacySseFrame({
+              type: 'steering',
+              status: 'queued',
+              message_id: 'steering-boundary',
+              content: '补充：优先检查下载器',
+            }),
+            legacySseFrame({ type: 'done' }),
+          ],
+          { 'X-MoviePilot-Agent-Control': 'steering' },
+        )
+      }
+
+      return createAgentResponse([])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const wrapper = mountPanel()
+    await wrapper.find('textarea').setValue('开始检查媒体')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    primaryStream.emit(legacySseFrame({ type: 'delta', content: '前置输出' }))
+    primaryStream.emit(
+      legacySseFrame({
+        type: 'tool',
+        status: 'running',
+        tool_id: 'tool-boundary',
+        tool_name: 'search',
+        message: '查找媒体信息',
+      }),
+    )
+    primaryStream.emit(legacySseFrame({ type: 'tool', status: 'done', tool_id: 'tool-boundary' }))
+    await flushPromises()
+
+    await wrapper.find('textarea').setValue('补充：优先检查下载器')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    primaryStream.emit(
+      legacySseFrame({
+        type: 'steering',
+        status: 'applied',
+        message_id: 'steering-boundary',
+        content: '补充：优先检查下载器',
+        display_message: {
+          role: 'user',
+          content: '补充：优先检查下载器',
+          attachments: [],
+        },
+      }),
+    )
+    primaryStream.emit(legacySseFrame({ type: 'delta', content: '后续输出' }))
+    primaryStream.emit(legacySseFrame({ type: 'done' }))
+    primaryStream.close()
+    await flushPromises()
+
+    const renderedMessages = wrapper.findAll('.agent-assistant-message').map(message => ({
+      role: message.classes().includes('agent-assistant-message--user') ? 'user' : 'assistant',
+      text: message.text(),
+    }))
+    expect(renderedMessages.map(message => message.role)).toEqual(['user', 'assistant', 'user', 'assistant'])
+    expect(renderedMessages[1].text).toContain('前置输出')
+    expect(renderedMessages[1].text).toContain('查找媒体信息')
+    expect(renderedMessages[2].text).toContain('补充：优先检查下载器')
+    expect(renderedMessages[3].text).toContain('后续输出')
+    wrapper.unmount()
+  })
+
+  it('keeps a steering message between completed and subsequent tool calls', async () => {
+    const primaryStream = createControllableAgentStream()
+    let streamCalls = 0
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/message/agent/stream') && init?.method === 'POST') {
+        streamCalls += 1
+        if (streamCalls === 1) return primaryStream.response
+
+        return createAgentStreamResponse(
+          [
+            legacySseFrame({
+              type: 'steering',
+              status: 'queued',
+              message_id: 'steering-between-tools',
+              content: '补充：工具之间插入',
+            }),
+            legacySseFrame({ type: 'done' }),
+          ],
+          { 'X-MoviePilot-Agent-Control': 'steering' },
+        )
+      }
+
+      return createAgentResponse([])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const wrapper = mountPanel()
+    await wrapper.find('textarea').setValue('连续执行两个工具')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    primaryStream.emit(legacySseFrame({ type: 'delta', content: '前置检查' }))
+    primaryStream.emit(
+      legacySseFrame({
+        type: 'tool',
+        status: 'running',
+        tool_id: 'tool-before-steering',
+        tool_name: 'search',
+        message: '第一个工具',
+      }),
+    )
+    primaryStream.emit(legacySseFrame({ type: 'tool', status: 'done', tool_id: 'tool-before-steering' }))
+    await flushPromises()
+
+    await wrapper.find('textarea').setValue('补充：工具之间插入')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    primaryStream.emit(
+      legacySseFrame({
+        type: 'steering',
+        status: 'applied',
+        message_id: 'steering-between-tools',
+        content: '补充：工具之间插入',
+        display_message: {
+          role: 'user',
+          content: '补充：工具之间插入',
+          attachments: [],
+        },
+      }),
+    )
+    primaryStream.emit(
+      legacySseFrame({
+        type: 'tool',
+        status: 'running',
+        tool_id: 'tool-after-steering',
+        tool_name: 'download',
+        message: '第二个工具',
+      }),
+    )
+    await flushPromises()
+
+    const renderedMessages = wrapper.findAll('.agent-assistant-message').map(message => ({
+      role: message.classes().includes('agent-assistant-message--user') ? 'user' : 'assistant',
+      text: message.text(),
+    }))
+    expect(renderedMessages.map(message => message.role)).toEqual(['user', 'assistant', 'user', 'assistant'])
+    expect(renderedMessages[1].text).toContain('第一个工具')
+    expect(renderedMessages[2].text).toContain('补充：工具之间插入')
+    expect(renderedMessages[3].text).toContain('第二个工具')
+    expect(wrapper.findAll('.agent-assistant-tool')).toHaveLength(2)
+
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushPromises()
+    const snapshot = JSON.parse(localStorage.getItem('moviepilot-agent-assistant-state:user:42') || '{}')
+    const assistantMessages = snapshot.messages.filter((message: { role: string }) => message.role === 'assistant')
+    expect(assistantMessages[0].tools).toEqual([
+      expect.objectContaining({ id: 'tool-before-steering', status: 'done' }),
+    ])
+    expect(assistantMessages[1].tools).toEqual([
+      expect.objectContaining({ id: 'tool-after-steering', status: 'running' }),
+    ])
+
+    primaryStream.emit(legacySseFrame({ type: 'tool', status: 'done', tool_id: 'tool-after-steering' }))
+    primaryStream.emit(legacySseFrame({ type: 'done' }))
+    primaryStream.close()
+    await flushPromises()
+    wrapper.unmount()
+  })
+
+  it('routes late tool events to the assistant segment that produced them', async () => {
+    const primaryStream = createControllableAgentStream()
+    let streamCalls = 0
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/message/agent/stream') && init?.method === 'POST') {
+        streamCalls += 1
+        if (streamCalls === 1) return primaryStream.response
+
+        return createAgentStreamResponse(
+          [
+            legacySseFrame({
+              type: 'steering',
+              status: 'queued',
+              message_id: 'steering-late-tool',
+              content: '补充：继续执行',
+            }),
+            legacySseFrame({ type: 'done' }),
+          ],
+          { 'X-MoviePilot-Agent-Control': 'steering' },
+        )
+      }
+
+      return createAgentResponse([])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const wrapper = mountPanel()
+    await wrapper.find('textarea').setValue('执行工具链')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    primaryStream.emit(
+      legacySseFrame({
+        type: 'start',
+        session_id: 'web-agent:late-tool',
+        assistant_message_id: 'assistant-before-late-tool',
+      }),
+    )
+    primaryStream.emit(
+      legacySseFrame({
+        type: 'tool',
+        status: 'running',
+        tool_id: 'tool-before-late',
+        assistant_message_id: 'assistant-before-late-tool',
+        message: '边界前工具',
+      }),
+    )
+    await flushPromises()
+
+    await wrapper.find('textarea').setValue('补充：继续执行')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    primaryStream.emit(
+      legacySseFrame({
+        type: 'steering',
+        status: 'applied',
+        message_id: 'steering-late-tool',
+        assistant_message_id: 'assistant-before-late-tool',
+        continuation_message_id: 'assistant-after-late-tool',
+        content: '补充：继续执行',
+      }),
+    )
+    // 这条事件在边界之后才到达，但仍属于边界前的助手段。
+    primaryStream.emit(
+      legacySseFrame({
+        type: 'tool',
+        status: 'running',
+        tool_id: 'tool-late-before',
+        assistant_message_id: 'assistant-before-late-tool',
+        message: '迟到的边界前工具',
+      }),
+    )
+    primaryStream.emit(
+      legacySseFrame({
+        type: 'tool',
+        status: 'running',
+        tool_id: 'tool-after-late',
+        assistant_message_id: 'assistant-after-late-tool',
+        message: '边界后工具',
+      }),
+    )
+    primaryStream.emit(
+      legacySseFrame({
+        type: 'done',
+        assistant_message_id: 'assistant-after-late-tool',
+      }),
+    )
+    primaryStream.close()
+    await flushPromises()
+
+    const renderedMessages = wrapper.findAll('.agent-assistant-message').map(message => ({
+      role: message.classes().includes('agent-assistant-message--user') ? 'user' : 'assistant',
+      text: message.text(),
+    }))
+    expect(renderedMessages.map(message => message.role)).toEqual(['user', 'assistant', 'user', 'assistant'])
+    expect(renderedMessages[1].text).toContain('边界前工具')
+    expect(renderedMessages[1].text).toContain('迟到的边界前工具')
+    expect(renderedMessages[1].text).not.toContain('边界后工具')
+    expect(renderedMessages[2].text).toContain('补充：继续执行')
+    expect(renderedMessages[3].text).toContain('边界后工具')
+    wrapper.unmount()
+  })
+
+  it('keeps queued steering at the end until the backend applies it between tool calls', async () => {
+    const primaryStream = createControllableAgentStream()
+    let streamCalls = 0
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/message/agent/stream') && init?.method === 'POST') {
+        streamCalls += 1
+        if (streamCalls === 1) return primaryStream.response
+
+        return createAgentStreamResponse(
+          [
+            legacySseFrame({
+              type: 'steering',
+              status: 'queued',
+              message_id: 'steering-queued-boundary',
+              content: '补充：在下一个工具前处理',
+            }),
+            legacySseFrame({ type: 'done' }),
+          ],
+          { 'X-MoviePilot-Agent-Control': 'steering' },
+        )
+      }
+
+      return createAgentResponse([])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const wrapper = mountPanel()
+    await wrapper.find('textarea').setValue('执行连续工具')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    primaryStream.emit(
+      legacySseFrame({
+        type: 'start',
+        session_id: 'web-agent:stable-steering-boundary',
+        assistant_message_id: 'assistant-stable-boundary',
+      }),
+    )
+    await flushPromises()
+    primaryStream.emit(
+      legacySseFrame({
+        type: 'tool',
+        status: 'running',
+        tool_id: 'tool-before-queued',
+        tool_name: 'search',
+        message: '排队前工具',
+      }),
+    )
+    primaryStream.emit(legacySseFrame({ type: 'tool', status: 'done', tool_id: 'tool-before-queued' }))
+    await flushPromises()
+    primaryStream.emit(legacySseFrame({ type: 'delta', content: '排队前文本' }))
+
+    await wrapper.find('textarea').setValue('补充：在下一个工具前处理')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    primaryStream.emit(
+      legacySseFrame({
+        type: 'tool',
+        status: 'running',
+        tool_id: 'tool-after-queued',
+        tool_name: 'download',
+        message: '排队后工具',
+      }),
+    )
+    await flushPromises()
+
+    const queuedMessages = wrapper.findAll('.agent-assistant-message').map(message => ({
+      role: message.classes().includes('agent-assistant-message--user') ? 'user' : 'assistant',
+      text: message.text(),
+    }))
+    expect(queuedMessages.map(message => message.role)).toEqual(['user', 'assistant', 'user'])
+    expect(queuedMessages[1].text).toContain('排队前工具')
+    expect(queuedMessages[1].text).toContain('排队前文本')
+    // queued ACK 尚未代表模型已经消费消息；这期间产生的工具事件仍属于当前助手段。
+    expect(queuedMessages[1].text).toContain('排队后工具')
+    expect(queuedMessages[2].text).toContain('补充：在下一个工具前处理')
+
+    primaryStream.emit(
+      legacySseFrame({
+        type: 'steering',
+        status: 'applied',
+        message_id: 'steering-queued-boundary',
+        content: '补充：在下一个工具前处理',
+        assistant_message_id: 'assistant-stable-boundary',
+        continuation_message_id: 'assistant-stable-continuation',
+        display_message: {
+          role: 'user',
+          content: '补充：在下一个工具前处理',
+          attachments: [],
+        },
+      }),
+    )
+    primaryStream.emit(
+      legacySseFrame({
+        type: 'tool',
+        status: 'running',
+        tool_id: 'tool-after-applied',
+        tool_name: 'refresh',
+        message: '消费补充消息后的工具',
+      }),
+    )
+    await flushPromises()
+
+    const renderedMessages = wrapper.findAll('.agent-assistant-message').map(message => ({
+      role: message.classes().includes('agent-assistant-message--user') ? 'user' : 'assistant',
+      text: message.text(),
+    }))
+    expect(renderedMessages.map(message => message.role)).toEqual(['user', 'assistant', 'user', 'assistant'])
+    expect(renderedMessages[1].text).toContain('排队后工具')
+    expect(renderedMessages[2].text).toContain('补充：在下一个工具前处理')
+    expect(renderedMessages[3].text).toContain('消费补充消息后的工具')
+    expect(JSON.parse(localStorage.getItem('moviepilot-agent-assistant-state:user:42') || '{}').messages).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'assistant-stable-boundary', status: 'done' }),
+        expect.objectContaining({ id: 'assistant-stable-continuation', status: 'streaming' }),
+      ]),
+    )
+
+    primaryStream.close()
+    await flushPromises()
+    wrapper.unmount()
+  })
+
+  it('keeps a queued steering message when recovery replaces the view with a server snapshot', async () => {
+    let visibilityState: DocumentVisibilityState = 'visible'
+    vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibilityState)
+    const primaryStream = createControllableAgentStream()
+    const serverSessionId = 'web-agent:recovery-steering'
+    let streamCalls = 0
+    const startedAt = Date.now()
+    const serverSession: MockServerSession = {
+      session_id: serverSessionId,
+      client_session_id: 'web-recovery-steering',
+      updated_at: new Date(startedAt + 2000).toISOString(),
+      is_processing: false,
+      // 模拟后台快照在 steering 已排队但尚未回写展示消息时返回。
+      messages: [
+        {
+          id: 'user-primary',
+          role: 'user',
+          content: '开始长任务',
+          createdAt: startedAt - 100,
+          status: 'done',
+          attachments: [],
+          choices: [],
+          tools: [],
+        },
+        {
+          id: 'assistant-recovered',
+          role: 'assistant',
+          content: '后台任务已完成',
+          createdAt: startedAt + 2000,
+          status: 'done',
+          attachments: [],
+          choices: [],
+          tools: [],
+        },
+      ],
+    }
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.endsWith('/message/agent/stream') && init?.method === 'POST') {
+        streamCalls += 1
+        if (streamCalls === 1) return primaryStream.response
+
+        return createAgentStreamResponse(
+          [
+            legacySseFrame({
+              type: 'steering',
+              status: 'queued',
+              message_id: 'steering-recovery',
+              content: '补充要求',
+            }),
+            legacySseFrame({ type: 'done' }),
+          ],
+          { 'X-MoviePilot-Agent-Control': 'steering' },
+        )
+      }
+      if (url.includes(`/sessions/${encodeURIComponent(serverSessionId)}`)) return createAgentResponse(serverSession)
+
+      return createAgentResponse([])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const wrapper = mountPanel()
+    await wrapper.find('textarea').setValue('开始长任务')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    primaryStream.emit(legacySseFrame({ type: 'start', session_id: serverSessionId }))
+    await flushPromises()
+
+    await wrapper.find('textarea').setValue('补充要求')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(wrapper.text()).toContain('补充要求')
+
+    visibilityState = 'hidden'
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    visibilityState = 'visible'
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(0)
+    await flushPromises()
+
+    expect(
+      fetchMock.mock.calls.filter(([input]) =>
+        String(input).includes(`/sessions/${encodeURIComponent(serverSessionId)}`),
+      ),
+    ).not.toHaveLength(0)
+    expect(wrapper.text()).toContain('补充要求')
+    const recoveredMessages = wrapper.findAll('.agent-assistant-message')
+    const recoveredSteeringIndex = recoveredMessages.findIndex(message => message.text().includes('补充要求'))
+    const recoveredAssistantIndex = recoveredMessages.findIndex(
+      message =>
+        message.classes().includes('agent-assistant-message--assistant') && message.text().includes('后台任务已完成'),
+    )
+    expect(
+      recoveredMessages.filter(
+        message => message.classes().includes('agent-assistant-message--user') && message.text().includes('补充要求'),
+      ),
+    ).toHaveLength(1)
+    expect(recoveredSteeringIndex).toBeGreaterThan(recoveredAssistantIndex)
+
+    primaryStream.close()
+    await flushPromises()
+    wrapper.unmount()
+  })
+
+  it('keeps an accepted steering draft when its short ACK stream disconnects', async () => {
+    const primaryStream = createControllableAgentStream()
+    let streamCalls = 0
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!String(input).endsWith('/message/agent/stream') || init?.method !== 'POST') {
+        return createAgentResponse([])
+      }
+
+      streamCalls += 1
+      if (streamCalls === 1) return primaryStream.response
+
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.error(new TypeError('Failed to fetch'))
+        },
+      })
+      return new Response(body, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream', 'X-MoviePilot-Agent-Control': 'steering' },
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const wrapper = mountPanel()
+    await wrapper.find('textarea').setValue('开始检查下载任务')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    await wrapper.find('textarea').setValue('即使 ACK 断开也保留')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('即使 ACK 断开也保留')
+    expect(
+      JSON.parse(localStorage.getItem('moviepilot-agent-assistant-state:user:42') || '{}').messages,
+    ).toContainEqual(expect.objectContaining({ content: '即使 ACK 断开也保留', steeringStatus: 'queued' }))
+
+    primaryStream.emit(
+      legacySseFrame({
+        type: 'steering',
+        status: 'applied',
+        message_id: 'steering-disconnected',
+        content: '即使 ACK 断开也保留',
+      }),
+    )
+    await flushPromises()
+    expect(wrapper.text()).toContain('agentAssistant.steeringApplied')
+    expect(
+      JSON.parse(localStorage.getItem('moviepilot-agent-assistant-state:user:42') || '{}').messages,
+    ).toContainEqual(
+      expect.objectContaining({
+        content: '即使 ACK 断开也保留',
+        steeringMessageId: 'steering-disconnected',
+        steeringStatus: 'applied',
+      }),
+    )
+
+    primaryStream.close()
+    await flushPromises()
+    wrapper.unmount()
+  })
+
+  it('keeps multiple disconnected steering drafts in boundary order', async () => {
+    const primaryStream = createControllableAgentStream()
+    let streamCalls = 0
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!String(input).endsWith('/message/agent/stream') || init?.method !== 'POST') {
+        return createAgentResponse([])
+      }
+
+      streamCalls += 1
+      if (streamCalls === 1) return primaryStream.response
+
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.error(new TypeError('Failed to fetch'))
+        },
+      })
+      return new Response(body, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream', 'X-MoviePilot-Agent-Control': 'steering' },
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const wrapper = mountPanel()
+    await wrapper.find('textarea').setValue('开始长任务')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    await wrapper.find('textarea').setValue('第一条补充')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    await wrapper.find('textarea').setValue('第二条补充')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    const queuedMessages = wrapper
+      .findAll('.agent-assistant-message--user')
+      .filter(message => message.text().includes('补充'))
+    expect(queuedMessages).toHaveLength(2)
+    expect(queuedMessages[0].text()).toContain('第一条补充')
+    expect(queuedMessages[1].text()).toContain('第二条补充')
+
+    primaryStream.emit(
+      legacySseFrame({
+        type: 'steering',
+        status: 'applied',
+        message_id: 'steering-disconnected-1',
+      }),
+    )
+    primaryStream.emit(
+      legacySseFrame({
+        type: 'steering',
+        status: 'applied',
+        message_id: 'steering-disconnected-2',
+      }),
+    )
+    await flushPromises()
+
+    const renderedMessages = wrapper.findAll('.agent-assistant-message').map(message => ({
+      role: message.classes().includes('agent-assistant-message--user') ? 'user' : 'assistant',
+      text: message.text(),
+    }))
+    expect(renderedMessages.map(message => message.role)).toEqual([
+      'user',
+      'assistant',
+      'user',
+      'assistant',
+      'user',
+      'assistant',
+    ])
+    expect(renderedMessages[2].text).toContain('第一条补充')
+    expect(renderedMessages[4].text).toContain('第二条补充')
+
+    primaryStream.close()
+    await flushPromises()
+    wrapper.unmount()
+  })
+
+  it('deduplicates an applied steering event that arrives before its ACK', async () => {
+    const primaryStream = createControllableAgentStream()
+    let streamCalls = 0
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!String(input).endsWith('/message/agent/stream') || init?.method !== 'POST') {
+        return createAgentResponse([])
+      }
+
+      streamCalls += 1
+      if (streamCalls === 1) return primaryStream.response
+
+      return createAgentStreamResponse(
+        [
+          legacySseFrame({ type: 'steering', status: 'queued', message_id: 'steering-early' }),
+          legacySseFrame({ type: 'done' }),
+        ],
+        { 'X-MoviePilot-Agent-Control': 'steering' },
+      )
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const wrapper = mountPanel()
+    await wrapper.find('textarea').setValue('开始检查下载任务')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    primaryStream.emit(
+      legacySseFrame({
+        type: 'steering',
+        status: 'applied',
+        message_id: 'steering-early',
+        content: '补充检查下载目录',
+      }),
+    )
+    await flushPromises()
+
+    await wrapper.find('textarea').setValue('补充检查下载目录')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    const steeringMessages = wrapper
+      .findAll('.agent-assistant-message--user')
+      .filter(message => message.text().includes('补充检查下载目录'))
+    expect(steeringMessages).toHaveLength(1)
+    expect(wrapper.text()).toContain('agentAssistant.steeringApplied')
+
+    primaryStream.close()
+    await flushPromises()
+    wrapper.unmount()
+  })
+
+  it('toggles the desktop assistant between the side panel and fullscreen modes', async () => {
+    displayState.mdAndDown.value = false
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => createAgentResponse([])),
+    )
+
+    const wrapper = shallowMount(AgentAssistantPanel, {
+      props: { modelValue: true },
+      global: {
+        stubs: {
+          VDialog: slotContainerStub,
+          AgentMarkdownContent: agentMarkdownContentStub,
+          IconBtn: { template: '<button><slot /></button>' },
+          PerfectScrollbar: { template: '<div><slot /></div>' },
+          VIcon: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    const panel = wrapper.get('.agent-assistant-panel')
+    const fullscreenToggle = wrapper.get('.agent-assistant-fullscreen-toggle')
+    expect(panel.classes()).not.toContain('is-fullscreen')
+    expect(panel.attributes('style')).toContain('--agent-assistant-panel-width: 30rem')
+    expect(fullscreenToggle.attributes('title')).toBe('agentAssistant.enterFullscreen')
+    expect(fullscreenToggle.attributes('aria-pressed')).toBe('false')
+
+    await fullscreenToggle.trigger('click')
+
+    expect(panel.classes()).toContain('is-fullscreen')
+    expect(panel.attributes('style')).toContain('--agent-assistant-panel-width: 100vw')
+    expect(fullscreenToggle.attributes('title')).toBe('agentAssistant.exitFullscreen')
+    expect(fullscreenToggle.attributes('aria-pressed')).toBe('true')
+
+    await fullscreenToggle.trigger('click')
+
+    expect(panel.classes()).not.toContain('is-fullscreen')
+    expect(panel.attributes('style')).toContain('--agent-assistant-panel-width: 30rem')
+
+    wrapper.unmount()
+  })
+
+  it('keeps the narrow assistant fullscreen without a redundant toggle', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => createAgentResponse([])),
+    )
+
+    const wrapper = shallowMount(AgentAssistantPanel, {
+      props: { modelValue: true },
+      global: {
+        stubs: {
+          VDialog: slotContainerStub,
+          AgentMarkdownContent: agentMarkdownContentStub,
+          IconBtn: { template: '<button><slot /></button>' },
+          PerfectScrollbar: { template: '<div><slot /></div>' },
+          VIcon: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.get('.agent-assistant-panel').attributes('style')).toContain('--agent-assistant-panel-width: 100vw')
+    expect(wrapper.find('.agent-assistant-fullscreen-toggle').exists()).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('restores a legacy empty message to loading and waits for the final reply after a PWA reload', async () => {
+    const startedAt = Date.now() - 5000
+    const localSessionId = 'web-local-session'
+    const serverSessionId = 'web-agent:server-session'
+    const userMessage = {
+      id: 'user-1',
+      role: 'user',
+      content: '检查后台任务',
+      createdAt: startedAt - 100,
+      status: 'done',
+      attachments: [],
+      choices: [],
+      tools: [],
+    }
+    const assistantPlaceholder = {
+      id: 'assistant-1',
+      role: 'assistant',
+      content: '',
+      createdAt: startedAt,
+      status: 'done',
+      attachments: [],
+      choices: [],
+      tools: [],
+    }
+    const processingSession: MockServerSession = {
+      session_id: serverSessionId,
+      client_session_id: localSessionId,
+      updated_at: new Date(startedAt + 1000).toISOString(),
+      is_processing: true,
+      messages: [userMessage],
+    }
+    const completedSession: MockServerSession = {
+      ...processingSession,
+      updated_at: new Date(startedAt + 2000).toISOString(),
+      is_processing: false,
+      messages: [
+        userMessage,
+        {
+          ...assistantPlaceholder,
+          content: '后台任务已经完成',
+          createdAt: startedAt + 2000,
+          status: 'done',
+        },
+      ],
+    }
+    const detailResponses = [processingSession, completedSession]
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes(`/sessions/${localSessionId}`)) {
+        return createAgentResponse(detailResponses.shift() || completedSession)
+      }
+
+      return createAgentResponse([])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    localStorage.setItem(
+      'moviepilot-agent-assistant-state:user:42',
+      JSON.stringify({
+        sessionId: localSessionId,
+        messages: [userMessage, assistantPlaceholder],
+      }),
+    )
+
+    const wrapper = shallowMount(AgentAssistantPanel, {
+      props: { modelValue: true },
+      global: {
+        stubs: {
+          VDialog: slotContainerStub,
+          AgentMarkdownContent: agentMarkdownContentStub,
+          IconBtn: { template: '<button><slot /></button>' },
+          PerfectScrollbar: { template: '<div><slot /></div>' },
+          VIcon: true,
+        },
+      },
+    })
+
+    await vi.advanceTimersByTimeAsync(0)
+    await flushPromises()
+
+    expect(wrapper.find('.agent-assistant-typing').exists()).toBe(true)
+    expect(wrapper.text()).toContain('agentAssistant.thinking')
+    expect(
+      fetchMock.mock.calls.filter(([input]) => String(input).includes(`/sessions/${localSessionId}`)),
+    ).toHaveLength(1)
+
+    await vi.advanceTimersByTimeAsync(1200)
+    await flushPromises()
+
+    expect(wrapper.find('.agent-assistant-typing').exists()).toBe(false)
+    expect(wrapper.text()).toContain('后台任务已经完成')
+    expect(wrapper.text()).toContain('agentAssistant.ready')
+    expect(JSON.parse(localStorage.getItem('moviepilot-agent-assistant-state:user:42') || '{}')).toMatchObject({
+      sessionId: serverSessionId,
+      streamRecovery: null,
+    })
+
+    wrapper.unmount()
+  })
+
+  it('persists an active stream in the background and restores it when the PWA becomes visible', async () => {
+    let visibilityState: DocumentVisibilityState = 'visible'
+    vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibilityState)
+    const startedAt = Date.now()
+    const localSessionId = 'web-local-active'
+    const serverSessionId = 'web-agent:server-active'
+    const userMessage = {
+      id: 'user-active',
+      role: 'user',
+      content: '继续后台处理',
+      createdAt: startedAt,
+      status: 'done',
+      attachments: [],
+      choices: [],
+      tools: [],
+    }
+    const completedSession: MockServerSession = {
+      session_id: serverSessionId,
+      client_session_id: localSessionId,
+      updated_at: new Date(startedAt + 2000).toISOString(),
+      is_processing: false,
+      messages: [
+        userMessage,
+        {
+          id: 'assistant-active',
+          role: 'assistant',
+          content: '前后台恢复成功',
+          createdAt: startedAt + 2000,
+          status: 'done',
+          attachments: [],
+          choices: [],
+          tools: [],
+        },
+      ],
+    }
+    const encoder = new TextEncoder()
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.endsWith('/message/agent/stream')) {
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(`data: ${JSON.stringify({ type: 'start', session_id: serverSessionId })}\n\n`),
+            )
+            init?.signal?.addEventListener('abort', () => {
+              controller.error(new DOMException('Aborted', 'AbortError'))
+            })
+          },
+        })
+
+        return new Response(body, { status: 200 })
+      }
+      if (url.includes(`/sessions/${encodeURIComponent(serverSessionId)}`)) return createAgentResponse(completedSession)
+
+      return createAgentResponse([])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const wrapper = shallowMount(AgentAssistantPanel, {
+      props: { modelValue: true },
+      global: {
+        stubs: {
+          VDialog: slotContainerStub,
+          AgentMarkdownContent: agentMarkdownContentStub,
+          IconBtn: { template: '<button><slot /></button>' },
+          PerfectScrollbar: { template: '<div><slot /></div>' },
+          VIcon: true,
+        },
+      },
+    })
+    const textarea = wrapper.find('textarea')
+    await textarea.setValue('继续后台处理')
+    await textarea.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    expect(wrapper.find('.agent-assistant-typing').exists()).toBe(true)
+    visibilityState = 'hidden'
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+
+    expect(JSON.parse(localStorage.getItem('moviepilot-agent-assistant-state:user:42') || '{}')).toMatchObject({
+      sessionId: serverSessionId,
+      streamRecovery: {
+        sessionId: serverSessionId,
+      },
+    })
+
+    visibilityState = 'visible'
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(0)
+    await flushPromises()
+
+    expect(wrapper.find('.agent-assistant-typing').exists()).toBe(false)
+    expect(wrapper.text()).toContain('前后台恢复成功')
+    expect(wrapper.text()).toContain('agentAssistant.ready')
+
+    wrapper.unmount()
+  })
+
+  it('does not send when Enter confirms an IME composition', async () => {
+    const fetchMock = vi.fn(async () => createAgentResponse([]))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const wrapper = shallowMount(AgentAssistantPanel, {
+      props: { modelValue: true },
+      global: {
+        stubs: {
+          VDialog: slotContainerStub,
+          AgentMarkdownContent: agentMarkdownContentStub,
+          IconBtn: { template: '<button><slot /></button>' },
+          PerfectScrollbar: { template: '<div><slot /></div>' },
+          VIcon: true,
+        },
+      },
+    })
+    const textarea = wrapper.find('textarea')
+    await flushPromises()
+    fetchMock.mockClear()
+    await textarea.setValue('搜索电影')
+    await textarea.trigger('compositionstart')
+    await textarea.trigger('keydown', { key: 'Enter', isComposing: true })
+    await textarea.trigger('compositionend')
+    await flushPromises()
+
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    await textarea.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(fetchMock).toHaveBeenCalled()
+
+    wrapper.unmount()
+  })
+
+  it('adds a pasted clipboard image to the pending attachments', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => createAgentResponse([])),
+    )
+    const createObjectURL = vi.fn(() => 'blob:pasted-image')
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createObjectURL })
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() })
+    const screenshot = new File(['screenshot'], 'image.png', { type: 'image/png' })
+    const wrapper = shallowMount(AgentAssistantPanel, {
+      props: { modelValue: true },
+      global: {
+        stubs: {
+          VDialog: slotContainerStub,
+          AgentMarkdownContent: agentMarkdownContentStub,
+          IconBtn: { template: '<button><slot /></button>' },
+          PerfectScrollbar: { template: '<div><slot /></div>' },
+          VIcon: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    const pasteEvent = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(pasteEvent, 'clipboardData', {
+      value: {
+        items: [
+          {
+            kind: 'file',
+            type: 'image/png',
+            getAsFile: () => screenshot,
+          },
+        ],
+      },
+    })
+    wrapper.get('textarea').element.dispatchEvent(pasteEvent)
+    await flushPromises()
+
+    expect(pasteEvent.defaultPrevented).toBe(true)
+    expect(createObjectURL).toHaveBeenCalledWith(screenshot)
+    expect(wrapper.get('.agent-assistant-pending-file').text()).toContain('image.png')
+
+    wrapper.unmount()
+    Reflect.deleteProperty(URL, 'createObjectURL')
+    Reflect.deleteProperty(URL, 'revokeObjectURL')
+  })
+
+  it('renders protected delivery only as transient literal text and advertises the stream capability', async () => {
+    const protectedMarker = 'MP-PROTECTED-MARKER **not bold** <script>literal</script>'
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.endsWith('/message/agent/stream') && init?.method === 'POST') {
+        return createAgentStreamResponse([
+          legacySseFrame({ type: 'start', session_id: 'web-agent:protected' }),
+          legacySseFrame({ type: 'delta', content: '普通回复' }),
+          protectedSseFrame({ content: protectedMarker }),
+          legacySseFrame({ type: 'tool', message: '（查询了 1 次数据）' }),
+          legacySseFrame({ type: 'done' }),
+        ])
+      }
+
+      return createAgentResponse([])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const wrapper = mountPanel()
+    await wrapper.find('textarea').setValue('读取受保护结果')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    const protectedNode = wrapper.get('.agent-assistant-protected-delivery')
+    expect(protectedNode.text()).toBe(protectedMarker)
+    expect(protectedNode.find('script').exists()).toBe(false)
+    const assistantBubble = wrapper.get('.agent-assistant-message--assistant .agent-assistant-message__bubble')
+    expect(assistantBubble.text()).not.toContain(protectedMarker)
+    expect(assistantBubble.text()).toContain('普通回复')
+
+    const streamCall = fetchMock.mock.calls.find(([input]) => String(input).endsWith('/message/agent/stream'))
+    const streamHeaders = new Headers(streamCall?.[1]?.headers)
+    expect(streamHeaders.get('X-MoviePilot-Agent-Interaction')).toBe('1')
+
+    const displayCalls = fetchMock.mock.calls.filter(([input]) => String(input).includes('/display'))
+    expect(displayCalls.length).toBeGreaterThan(0)
+    displayCalls.forEach(([, init]) => {
+      expect(new Headers(init?.headers).has('X-MoviePilot-Agent-Interaction')).toBe(false)
+      expect(String(init?.body)).not.toContain(protectedMarker)
+    })
+    expect(localStorage.getItem('moviepilot-agent-assistant-state:user:42')).not.toContain(protectedMarker)
+    expect(localStorage.getItem('moviepilot-agent-assistant-history:user:42')).not.toContain(protectedMarker)
+    expect(JSON.stringify(wrapper.emitted('assistant-preview') || [])).not.toContain(protectedMarker)
+
+    wrapper.unmount()
+  })
+
+  it('ignores empty data heartbeats without interrupting ordinary stream events', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).endsWith('/message/agent/stream') && init?.method === 'POST') {
+          return createRawAgentStreamResponse(
+            [
+              'data:',
+              '',
+              'data:   ',
+              '',
+              'data',
+              '',
+              'data: {"type":"delta","content":"心跳后的普通回复"}',
+              '',
+              'data: {"type":"done"}',
+              '',
+            ].join('\r\n'),
+          )
+        }
+
+        return createAgentResponse([])
+      }),
+    )
+
+    const wrapper = mountPanel()
+    await wrapper.find('textarea').setValue('测试空数据心跳')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    expect(wrapper.get('.agent-assistant-message--assistant').text()).toContain('心跳后的普通回复')
+    expect(wrapper.find('.agent-assistant-message--error').exists()).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('ignores unknown and mismatched named protocols before the ordinary event queue', async () => {
+    const rejectedMarker = 'MP-REJECTED-NAMED-EVENT'
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/message/agent/stream') && init?.method === 'POST') {
+        return createRawAgentStreamResponse(
+          [
+            'event: ping',
+            'data: keepalive',
+            '',
+            'event: interaction',
+            `data: {"type":"interaction","content":"${rejectedMarker}"}`,
+            '',
+            'event: delta',
+            `data: {"type":"tool","message":"${rejectedMarker}"}`,
+            '',
+            'event: message',
+            `data: {"type":"future_event","content":"${rejectedMarker}"}`,
+            '',
+            'event: delta',
+            'data: {"type":"delta","content":"未知协议后的普通回复"}',
+            '',
+            'event: done',
+            'data: {"type":"done"}',
+            '',
+          ].join('\n'),
+        )
+      }
+
+      return createAgentResponse([])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const wrapper = mountPanel()
+    await wrapper.find('textarea').setValue('测试未知具名协议')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    expect(wrapper.get('.agent-assistant-message--assistant').text()).toContain('未知协议后的普通回复')
+    expect(wrapper.text()).not.toContain(rejectedMarker)
+    expect(wrapper.find('.agent-assistant-message--error').exists()).toBe(false)
+    expect(localStorage.getItem('moviepilot-agent-assistant-state:user:42')).not.toContain(rejectedMarker)
+    expect(localStorage.getItem('moviepilot-agent-assistant-history:user:42')).not.toContain(rejectedMarker)
+    expect(JSON.stringify(wrapper.emitted('assistant-preview') || [])).not.toContain(rejectedMarker)
+    fetchMock.mock.calls
+      .filter(([input]) => String(input).includes('/display'))
+      .forEach(([, init]) => expect(String(init?.body)).not.toContain(rejectedMarker))
+
+    wrapper.unmount()
+  })
+
+  it('ignores null and non-object JSON frames without interrupting ordinary stream events', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).endsWith('/message/agent/stream') && init?.method === 'POST') {
+          return createRawAgentStreamResponse(
+            [
+              'data: null',
+              '',
+              'data: 42',
+              '',
+              'data: "heartbeat"',
+              '',
+              'data: []',
+              '',
+              'data: {"type":"delta","content":"空值帧后的普通回复"}',
+              '',
+              'data: {"type":"done"}',
+              '',
+            ].join('\n'),
+          )
+        }
+
+        return createAgentResponse([])
+      }),
+    )
+
+    const wrapper = mountPanel()
+    await wrapper.find('textarea').setValue('测试 JSON 空值帧')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    expect(wrapper.get('.agent-assistant-message--assistant').text()).toContain('空值帧后的普通回复')
+    expect(wrapper.find('.agent-assistant-message--error').exists()).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('keeps consuming ordinary JSON frames with explicit SSE event names', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).endsWith('/message/agent/stream') && init?.method === 'POST') {
+          return createAgentStreamResponse([
+            { eventName: 'message', data: { type: 'start', session_id: 'web-agent:named-events' } },
+            { eventName: 'delta', data: { type: 'delta', content: '具名普通回复' } },
+            { eventName: 'done', data: { type: 'done' } },
+          ])
+        }
+
+        return createAgentResponse([])
+      }),
+    )
+
+    const wrapper = mountPanel()
+    await wrapper.find('textarea').setValue('测试普通具名事件')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    expect(wrapper.get('.agent-assistant-message--assistant').text()).toContain('具名普通回复')
+    const persistedState = JSON.parse(localStorage.getItem('moviepilot-agent-assistant-state:user:42') || '{}')
+    expect(persistedState.streamRecovery).toBeNull()
+
+    wrapper.unmount()
+  })
+
+  it('accepts only string content from the named protected event', async () => {
+    const acceptedMarker = 'MP-ACCEPTED-PROTECTED-MARKER'
+    const rejectedMarker = 'MP-REJECTED-PROTECTED-MARKER'
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).endsWith('/message/agent/stream') && init?.method === 'POST') {
+          return createAgentStreamResponse([
+            legacySseFrame({ type: 'start', session_id: 'web-agent:protected-validation' }),
+            protectedSseFrame({ content: 42 }),
+            { eventName: 'interaction', data: { content: rejectedMarker } },
+            legacySseFrame({ type: 'protected_delivery', delivery_id: 'legacy-shape', content: rejectedMarker }),
+            protectedSseFrame({ content: acceptedMarker }),
+            legacySseFrame({ type: 'done' }),
+          ])
+        }
+
+        return createAgentResponse([])
+      }),
+    )
+
+    const wrapper = mountPanel()
+    await wrapper.find('textarea').setValue('读取一次性结果')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    const protectedNodes = wrapper.findAll('.agent-assistant-protected-delivery')
+    expect(protectedNodes).toHaveLength(1)
+    expect(protectedNodes[0].text()).toBe(acceptedMarker)
+    expect(wrapper.text()).not.toContain(rejectedMarker)
+    expect(wrapper.find('.agent-assistant-message--assistant').exists()).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('clears protected delivery on close and rejects a late frame from the old stream after reopen', async () => {
+    const protectedMarker = 'MP-LATE-PROTECTED-MARKER'
+    const stream = createControllableAgentStream()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).endsWith('/message/agent/stream') && init?.method === 'POST') return stream.response
+        return createAgentResponse([])
+      }),
+    )
+
+    const wrapper = mountPanel()
+    await wrapper.find('textarea').setValue('读取晚到结果')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    stream.emit(legacySseFrame({ type: 'start', session_id: 'web-agent:late-protected' }))
+    stream.emit(protectedSseFrame({ content: protectedMarker }))
+    await flushPromises()
+    expect(wrapper.text()).toContain(protectedMarker)
+
+    await wrapper.setProps({ modelValue: false })
+    expect(wrapper.text()).not.toContain(protectedMarker)
+
+    stream.emit(protectedSseFrame({ content: protectedMarker }))
+    await wrapper.setProps({ modelValue: true })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain(protectedMarker)
+
+    stream.close()
+    await flushPromises()
+    expect(JSON.stringify(localStorage)).not.toContain(protectedMarker)
+    wrapper.unmount()
+  })
+
+  it('clears protected delivery when the stream ends without a terminal event and enters recovery', async () => {
+    const protectedMarker = 'MP-EOF-PROTECTED-MARKER'
+    const stream = createControllableAgentStream()
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/message/agent/stream') && init?.method === 'POST') return stream.response
+      return createAgentResponse([])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const wrapper = mountPanel()
+    await wrapper.find('textarea').setValue('读取后模拟断流')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    stream.emit(protectedSseFrame({ content: protectedMarker }))
+    await flushPromises()
+    expect(wrapper.text()).toContain(protectedMarker)
+
+    stream.close()
+    await flushPromises()
+
+    const persistedState = JSON.parse(localStorage.getItem('moviepilot-agent-assistant-state:user:42') || '{}')
+    expect(wrapper.text()).not.toContain(protectedMarker)
+    expect(persistedState.streamRecovery).toMatchObject({ attempts: 0 })
+    expect(JSON.stringify(persistedState)).not.toContain(protectedMarker)
+    expect(localStorage.getItem('moviepilot-agent-assistant-history:user:42')).not.toContain(protectedMarker)
+    expect(JSON.stringify(wrapper.emitted('assistant-preview') || [])).not.toContain(protectedMarker)
+    fetchMock.mock.calls
+      .filter(([input]) => String(input).includes('/display'))
+      .forEach(([, init]) => expect(String(init?.body)).not.toContain(protectedMarker))
+
+    wrapper.unmount()
+  })
+
+  it('clears protected delivery on a recoverable stream error while preserving ordinary recovery state', async () => {
+    const protectedMarker = 'MP-NETWORK-PROTECTED-MARKER'
+    const stream = createControllableAgentStream()
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/message/agent/stream') && init?.method === 'POST') return stream.response
+      return createAgentResponse([])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const wrapper = mountPanel()
+    await wrapper.find('textarea').setValue('读取后模拟网络断开')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    stream.emit(protectedSseFrame({ content: protectedMarker }))
+    await flushPromises()
+    expect(wrapper.text()).toContain(protectedMarker)
+
+    stream.fail(new TypeError('Failed to fetch'))
+    await flushPromises()
+
+    const persistedState = JSON.parse(localStorage.getItem('moviepilot-agent-assistant-state:user:42') || '{}')
+    expect(wrapper.text()).not.toContain(protectedMarker)
+    expect(persistedState.streamRecovery).toMatchObject({ attempts: 0 })
+    expect(persistedState.messages.at(-1)).toMatchObject({ role: 'assistant', status: 'streaming' })
+    expect(JSON.stringify(persistedState)).not.toContain(protectedMarker)
+    expect(localStorage.getItem('moviepilot-agent-assistant-history:user:42')).not.toContain(protectedMarker)
+    expect(JSON.stringify(wrapper.emitted('assistant-preview') || [])).not.toContain(protectedMarker)
+    fetchMock.mock.calls
+      .filter(([input]) => String(input).includes('/display'))
+      .forEach(([, init]) => expect(String(init?.body)).not.toContain(protectedMarker))
+
+    wrapper.unmount()
+  })
+
+  it('clears protected delivery for a new session and never restores it after remount', async () => {
+    const protectedMarker = 'MP-SESSION-PROTECTED-MARKER'
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/message/agent/stream') && init?.method === 'POST') {
+        return createAgentStreamResponse([
+          protectedSseFrame({ content: protectedMarker }),
+          legacySseFrame({ type: 'done' }),
+        ])
+      }
+      return createAgentResponse([])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const wrapper = mountPanel()
+    await wrapper.find('textarea').setValue('读取会话结果')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(wrapper.text()).toContain(protectedMarker)
+
+    await wrapper.get('[title="agentAssistant.newChat"]').trigger('click')
+    expect(wrapper.text()).not.toContain(protectedMarker)
+
+    wrapper.unmount()
+    const remounted = mountPanel()
+    await flushPromises()
+    expect(remounted.text()).not.toContain(protectedMarker)
+    expect(localStorage.getItem('moviepilot-agent-assistant-state:user:42')).not.toContain(protectedMarker)
+    expect(localStorage.getItem('moviepilot-agent-assistant-history:user:42')).not.toContain(protectedMarker)
+    fetchMock.mock.calls
+      .filter(([input]) => String(input).includes('/display'))
+      .forEach(([, init]) => expect(String(init?.body)).not.toContain(protectedMarker))
+    remounted.unmount()
+  })
+
+  it('clears protected delivery before loading another history session', async () => {
+    const protectedMarker = 'MP-HISTORY-PROTECTED-MARKER'
+    const historySessionId = 'web-agent:history-target'
+    const historyMessage = {
+      id: 'history-user',
+      role: 'user',
+      content: '历史会话内容',
+      createdAt: Date.now() - 1000,
+      status: 'done',
+      attachments: [],
+      choices: [],
+      tools: [],
+    }
+    const serverSession = {
+      session_id: historySessionId,
+      client_session_id: 'history-target',
+      title: '历史会话',
+      updated_at: new Date().toISOString(),
+      is_processing: false,
+      messages: [historyMessage],
+    }
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.endsWith('/message/agent/stream') && init?.method === 'POST') {
+        return createAgentStreamResponse([
+          protectedSseFrame({ content: protectedMarker }),
+          legacySseFrame({ type: 'done' }),
+        ])
+      }
+      if (url.includes(`/sessions/${encodeURIComponent(historySessionId)}`)) return createAgentResponse(serverSession)
+      if (url.includes('/message/agent/sessions?')) return createAgentResponse([serverSession])
+      return createAgentResponse([])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const wrapper = mountPanel()
+    await flushPromises()
+    await wrapper.find('textarea').setValue('读取后切换历史')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(wrapper.text()).toContain(protectedMarker)
+
+    await wrapper.get('.agent-assistant-history-item').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain(protectedMarker)
+    expect(wrapper.text()).toContain('历史会话内容')
+    wrapper.unmount()
+  })
+
+  it('keeps exact confirmation controls out of Web history while preserving the backend response', async () => {
+    const controlText = '确认'
+    const backendFeedback = '确认无效或已过期'
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/message/agent/stream') && init?.method === 'POST') {
+        return createAgentStreamResponse(
+          [
+            legacySseFrame({ type: 'start', session_id: 'web-agent:control' }),
+            legacySseFrame({ type: 'delta', content: backendFeedback }),
+            legacySseFrame({ type: 'done' }),
+          ],
+          { 'X-MoviePilot-Agent-Control': 'secret-confirmation' },
+        )
+      }
+
+      return createAgentResponse([])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const wrapper = mountPanel()
+    await wrapper.find('textarea').setValue(controlText)
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    const streamCall = fetchMock.mock.calls.find(([input]) => String(input).endsWith('/message/agent/stream'))
+    const streamBody = JSON.parse(String(streamCall?.[1]?.body || '{}'))
+    expect(streamBody).toMatchObject({ text: controlText, display_text: controlText, echo_user: true })
+    expect(wrapper.text()).toContain(backendFeedback)
+    expect(wrapper.find('.agent-assistant-message--user').exists()).toBe(false)
+    const localState = JSON.parse(localStorage.getItem('moviepilot-agent-assistant-state:user:42') || '{}')
+    const localHistory = JSON.parse(localStorage.getItem('moviepilot-agent-assistant-history:user:42') || '[]')
+    expect(localState.messages || []).not.toContainEqual(
+      expect.objectContaining({ role: 'user', content: controlText }),
+    )
+    expect(localHistory).not.toContainEqual(expect.objectContaining({ role: 'user', content: controlText }))
+    fetchMock.mock.calls
+      .filter(([input]) => String(input).includes('/display'))
+      .forEach(([, init]) => {
+        const displayBody = JSON.parse(String(init?.body || '{}'))
+        expect(displayBody.messages || []).not.toContainEqual(
+          expect.objectContaining({ role: 'user', content: controlText }),
+        )
+      })
+
+    wrapper.unmount()
+  })
+
+  it('does not commit confirmation controls before the response header classifies the request', async () => {
+    const controlText = '确认'
+    const backendFeedback = '确认请求已处理'
+    const deferredStreamResponse = createDeferred<Response>()
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/message/agent/stream') && init?.method === 'POST') {
+        return deferredStreamResponse.promise
+      }
+
+      return Promise.resolve(createAgentResponse([]))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const wrapper = mountPanel()
+    await wrapper.find('textarea').setValue(controlText)
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    expect(wrapper.find('.agent-assistant-message--user').exists()).toBe(false)
+    expect(localStorage.getItem('moviepilot-agent-assistant-state:user:42') || '').not.toContain(controlText)
+    expect(localStorage.getItem('moviepilot-agent-assistant-history:user:42') || '').not.toContain(controlText)
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/display'))).toBe(false)
+
+    deferredStreamResponse.resolve(
+      createAgentStreamResponse(
+        [legacySseFrame({ type: 'delta', content: backendFeedback }), legacySseFrame({ type: 'done' })],
+        { 'X-MoviePilot-Agent-Control': 'secret-confirmation' },
+      ),
+    )
+    await flushPromises()
+
+    expect(wrapper.text()).toContain(backendFeedback)
+    expect(wrapper.find('.agent-assistant-message--user').exists()).toBe(false)
+    const localState = JSON.parse(localStorage.getItem('moviepilot-agent-assistant-state:user:42') || '{}')
+    const localHistory = JSON.parse(localStorage.getItem('moviepilot-agent-assistant-history:user:42') || '[]')
+    expect(localState.messages || []).not.toContainEqual(
+      expect.objectContaining({ role: 'user', content: controlText }),
+    )
+    expect(localHistory).not.toContainEqual(expect.objectContaining({ role: 'user', content: controlText }))
+    fetchMock.mock.calls
+      .filter(([input]) => String(input).includes('/display'))
+      .forEach(([, init]) => {
+        const displayBody = JSON.parse(String(init?.body || '{}'))
+        expect(displayBody.messages || []).not.toContainEqual(
+          expect.objectContaining({ role: 'user', content: controlText }),
+        )
+      })
+
+    wrapper.unmount()
+  })
+
+  it('recovers an ordinary request when the connection fails before response classification', async () => {
+    const userText = '检查下载任务'
+    const assistantText = '下载任务检查完成'
+    let requestedSessionId = ''
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.endsWith('/message/agent/stream') && init?.method === 'POST') {
+        requestedSessionId = JSON.parse(String(init.body)).session_id
+        throw new TypeError('Failed to fetch')
+      }
+      if (requestedSessionId && url.includes(`/sessions/${encodeURIComponent(requestedSessionId)}`)) {
+        return createAgentResponse({
+          session_id: 'web-agent:preheader-recovery',
+          client_session_id: requestedSessionId,
+          updated_at: new Date(Date.now() + 1000).toISOString(),
+          is_processing: false,
+          messages: [
+            {
+              id: 'user-preheader-recovery',
+              role: 'user',
+              content: userText,
+              createdAt: Date.now(),
+              status: 'done',
+              attachments: [],
+              choices: [],
+              tools: [],
+            },
+            {
+              id: 'assistant-preheader-recovery',
+              role: 'assistant',
+              content: assistantText,
+              createdAt: Date.now() + 1000,
+              status: 'done',
+              attachments: [],
+              choices: [],
+              tools: [],
+            },
+          ],
+        })
+      }
+
+      return createAgentResponse([])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const wrapper = mountPanel()
+    await wrapper.find('textarea').setValue(userText)
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    expect(wrapper.find('.agent-assistant-message--user').exists()).toBe(false)
+    expect(localStorage.getItem('moviepilot-agent-assistant-state:user:42') || '').not.toContain(userText)
+    expect(
+      JSON.parse(localStorage.getItem('moviepilot-agent-assistant-state:user:42') || '{}').streamRecovery,
+    ).toMatchObject({
+      sessionId: requestedSessionId,
+      attempts: 0,
+    })
+
+    await vi.advanceTimersByTimeAsync(1200)
+    await flushPromises()
+
+    expect(wrapper.text()).toContain(userText)
+    expect(wrapper.text()).toContain(assistantText)
+    expect(
+      JSON.parse(localStorage.getItem('moviepilot-agent-assistant-state:user:42') || '{}').streamRecovery,
+    ).toBeNull()
+
+    wrapper.unmount()
+  })
+
+  it('commits ordinary messages in user and assistant order after response classification', async () => {
+    const userText = '检查下载任务'
+    const assistantText = '检查完成'
+    const deferredStreamResponse = createDeferred<Response>()
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/message/agent/stream') && init?.method === 'POST') {
+        return deferredStreamResponse.promise
+      }
+
+      return Promise.resolve(createAgentResponse([]))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const wrapper = mountPanel()
+    await wrapper.find('textarea').setValue(userText)
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    expect(wrapper.findAll('.agent-assistant-message')).toHaveLength(0)
+
+    deferredStreamResponse.resolve(
+      createAgentStreamResponse([
+        legacySseFrame({ type: 'delta', content: assistantText }),
+        legacySseFrame({ type: 'done' }),
+      ]),
+    )
+    await flushPromises()
+
+    const messages = wrapper.findAll('.agent-assistant-message')
+    expect(messages).toHaveLength(2)
+    expect(messages[0].classes()).toContain('agent-assistant-message--user')
+    expect(messages[0].text()).toContain(userText)
+    expect(messages[1].classes()).toContain('agent-assistant-message--assistant')
+    expect(messages[1].text()).toContain(assistantText)
+
+    wrapper.unmount()
+  })
+
+  it('keeps an exact confirmation word on the ordinary path without a pending control', async () => {
+    const controlText = '确认'
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/message/agent/stream') && init?.method === 'POST') {
+        return createAgentStreamResponse([legacySseFrame({ type: 'done' })])
+      }
+      return createAgentResponse([])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const wrapper = mountPanel()
+    await wrapper.find('textarea').setValue(controlText)
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    const streamCall = fetchMock.mock.calls.find(([input]) => String(input).endsWith('/message/agent/stream'))
+    const streamBody = JSON.parse(String(streamCall?.[1]?.body || '{}'))
+    expect(streamBody.echo_user).toBe(true)
+    expect(wrapper.find('.agent-assistant-message--user').text()).toContain(controlText)
+    wrapper.unmount()
+  })
+
+  it.each([
+    ['confirmation with details', '确认 TMDB_API_KEY'],
+    ['cancellation with details', '取消 TMDB_API_KEY'],
+    ['extra prose', '确认，请执行'],
+    ['different verb', '同意'],
+  ])('keeps the %s control-like text on the ordinary echo path', async (_caseName, controlLikeText) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/message/agent/stream') && init?.method === 'POST') {
+        return createAgentStreamResponse([legacySseFrame({ type: 'done' })])
+      }
+      return createAgentResponse([])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const wrapper = mountPanel()
+    await wrapper.find('textarea').setValue(controlLikeText)
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    const streamCall = fetchMock.mock.calls.find(([input]) => String(input).endsWith('/message/agent/stream'))
+    const streamBody = JSON.parse(String(streamCall?.[1]?.body || '{}'))
+    expect(streamBody.echo_user).toBe(true)
+    expect(wrapper.find('.agent-assistant-message--user').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('keeps an exact confirmation string with an attachment on the ordinary echo path', async () => {
+    const controlText = '确认'
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.endsWith('/message/agent/upload') && init?.method === 'POST') {
+        return createAgentResponse({
+          ref: 'attachment-ref',
+          url: '/api/v1/message/agent/attachments/attachment-ref',
+          name: 'proof.txt',
+          mime_type: 'text/plain',
+          size: 5,
+          kind: 'file',
+        })
+      }
+      if (url.endsWith('/message/agent/stream') && init?.method === 'POST') {
+        return createAgentStreamResponse([legacySseFrame({ type: 'done' })])
+      }
+      return createAgentResponse([])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const wrapper = mountPanel()
+    const fileInput = wrapper.get('input[type="file"]')
+    Object.defineProperty(fileInput.element, 'files', {
+      configurable: true,
+      value: [new File(['proof'], 'proof.txt', { type: 'text/plain' })],
+    })
+    await fileInput.trigger('change')
+    await wrapper.find('textarea').setValue(controlText)
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    const streamCall = fetchMock.mock.calls.find(([input]) => String(input).endsWith('/message/agent/stream'))
+    const streamBody = JSON.parse(String(streamCall?.[1]?.body || '{}'))
+    expect(streamBody.echo_user).toBe(true)
+    expect(wrapper.find('.agent-assistant-message--user').text()).toContain(controlText)
+
+    const uploadCall = fetchMock.mock.calls.find(([input]) => String(input).endsWith('/message/agent/upload'))
+    const uploadHeaders = new Headers(uploadCall?.[1]?.headers)
+    expect(uploadHeaders.has('X-MoviePilot-Agent-Interaction')).toBe(false)
+    wrapper.unmount()
+  })
+
+  it.each([
+    [
+      'uses the localized backend message for a standard failure envelope',
+      { success: false, message: '附件不受支持', data: null },
+      '附件不受支持',
+    ],
+    [
+      'rejects a legacy envelope with an extra localized-message field',
+      { success: false, message: '标准错误', message_i18n: '旧字段错误', data: null },
+      'Invalid API response envelope',
+    ],
+  ])('%s', async (_caseName, payload, expectedMessage) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/message/agent/upload') && init?.method === 'POST') {
+        return createAgentEnvelopeResponse(payload)
+      }
+      return createAgentResponse([])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const wrapper = mountPanel()
+    const fileInput = wrapper.get('input[type="file"]')
+    Object.defineProperty(fileInput.element, 'files', {
+      configurable: true,
+      value: [new File(['proof'], 'proof.txt', { type: 'text/plain' })],
+    })
+    await fileInput.trigger('change')
+    await wrapper.find('textarea').setValue('检查附件')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain(expectedMessage)
+    wrapper.unmount()
+  })
+
+  it('clears protected delivery through Escape and the close button', async () => {
+    const protectedMarker = 'MP-CLOSE-PROTECTED-MARKER'
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/message/agent/stream') && init?.method === 'POST') {
+        return createAgentStreamResponse([
+          protectedSseFrame({ content: protectedMarker }),
+          legacySseFrame({ type: 'done' }),
+        ])
+      }
+      return createAgentResponse([])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const wrapper = mountPanel()
+    await wrapper.find('textarea').setValue('读取后按 Escape')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(wrapper.text()).toContain(protectedMarker)
+
+    await wrapper.get('textarea').trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain(protectedMarker)
+
+    await wrapper.setProps({ modelValue: true })
+    await wrapper.find('textarea').setValue('读取后点击关闭')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(wrapper.text()).toContain(protectedMarker)
+
+    await wrapper.get('[title="common.close"]').trigger('click')
+    expect(wrapper.text()).not.toContain(protectedMarker)
+    wrapper.unmount()
+  })
+
+  it('renders interleaved assistant text and tool events in their SSE order', async () => {
+    const serverSessionId = 'web-agent:ordered-segments'
+    const streamEvents = [
+      { type: 'start', session_id: serverSessionId },
+      { type: 'delta', content: '先检查服务器。' },
+      { type: 'tool', message: '（执行了 1 条命令）' },
+      { type: 'delta', content: '检查完成，没有发现错误。' },
+      { type: 'done' },
+    ]
+    const streamBody = streamEvents.map(event => `data: ${JSON.stringify(event)}\n\n`).join('')
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.endsWith('/message/agent/stream') && init?.method === 'POST') {
+        return new Response(streamBody, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        })
+      }
+
+      return createAgentResponse([])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const wrapper = shallowMount(AgentAssistantPanel, {
+      props: { modelValue: true },
+      global: {
+        stubs: {
+          VDialog: slotContainerStub,
+          AgentMarkdownContent: agentMarkdownContentStub,
+          IconBtn: { template: '<button><slot /></button>' },
+          PerfectScrollbar: { template: '<div><slot /></div>' },
+          VIcon: true,
+        },
+      },
+    })
+    const textarea = wrapper.find('textarea')
+    await textarea.setValue('检查服务器')
+    await textarea.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    const renderedSegments = wrapper.findAll('.agent-assistant-segments > *')
+    expect(renderedSegments).toHaveLength(3)
+    expect(renderedSegments[0].classes()).toContain('agent-assistant-message__bubble')
+    expect(renderedSegments[0].text()).toContain('先检查服务器。')
+    expect(renderedSegments[1].classes()).toContain('agent-assistant-tool')
+    expect(renderedSegments[1].text()).toContain('执行了 1 条命令')
+    expect(renderedSegments[2].classes()).toContain('agent-assistant-message__bubble')
+    expect(renderedSegments[2].text()).toContain('检查完成，没有发现错误。')
+
+    const saveCall = fetchMock.mock.calls.find(([input]) => String(input).includes('/display'))
+    const savedMessages = JSON.parse(String(saveCall?.[1]?.body || '{}')).messages as Array<Record<string, unknown>>
+    expect(savedMessages.at(-1)).toMatchObject({
+      content: '先检查服务器。检查完成，没有发现错误。',
+      segments: [
+        { type: 'text', content: '先检查服务器。' },
+        { type: 'tool', toolIndex: 0 },
+        { type: 'text', content: '检查完成，没有发现错误。' },
+      ],
+    })
+
+    wrapper.unmount()
+  })
+
+  it('does not render an empty text bubble for trailing whitespace after a tool summary', async () => {
+    const streamEvents = [
+      { type: 'start', session_id: 'web-agent:trailing-whitespace' },
+      { type: 'delta', content: '最终结论' },
+      { type: 'tool', message: '（查询了 1 次数据）' },
+      { type: 'delta', content: '\n\n' },
+      { type: 'done' },
+    ]
+    const streamBody = streamEvents.map(event => `data: ${JSON.stringify(event)}\n\n`).join('')
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).endsWith('/message/agent/stream') && init?.method === 'POST') {
+          return new Response(streamBody, {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' },
+          })
+        }
+        return createAgentResponse([])
+      }),
+    )
+
+    const wrapper = shallowMount(AgentAssistantPanel, {
+      props: { modelValue: true },
+      global: {
+        stubs: {
+          VDialog: slotContainerStub,
+          AgentMarkdownContent: agentMarkdownContentStub,
+          IconBtn: { template: '<button><slot /></button>' },
+          PerfectScrollbar: { template: '<div><slot /></div>' },
+          VIcon: true,
+        },
+      },
+    })
+    await wrapper.find('textarea').setValue('检查配置')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    const renderedSegments = wrapper.findAll('.agent-assistant-segments > *')
+    expect(renderedSegments).toHaveLength(2)
+    expect(renderedSegments[0].classes()).toContain('agent-assistant-message__bubble')
+    expect(renderedSegments[0].text()).toBe('最终结论')
+    expect(renderedSegments[1].classes()).toContain('agent-assistant-tool')
+
+    wrapper.unmount()
+  })
+
+  it('aggregates adjacent non-verbose tools and starts a new group after text', async () => {
+    const streamEvents = [
+      { type: 'start', session_id: 'web-agent:tool-groups' },
+      { type: 'tool', message: '（查询了 1 次数据）' },
+      { type: 'tool', message: '（查看了 1 个目录）' },
+      { type: 'tool', message: '（查询了 1 次数据）' },
+      { type: 'delta', content: '继续分析。' },
+      { type: 'tool', message: '（读取了 1 个文件）' },
+      { type: 'tool', message: '（读取了 1 个文件）' },
+      { type: 'done' },
+    ]
+    const streamBody = streamEvents.map(event => `data: ${JSON.stringify(event)}\n\n`).join('')
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).endsWith('/message/agent/stream') && init?.method === 'POST') {
+          return new Response(streamBody, {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' },
+          })
+        }
+        return createAgentResponse([])
+      }),
+    )
+
+    const wrapper = shallowMount(AgentAssistantPanel, {
+      props: { modelValue: true },
+      global: {
+        stubs: {
+          VDialog: slotContainerStub,
+          AgentMarkdownContent: agentMarkdownContentStub,
+          IconBtn: { template: '<button><slot /></button>' },
+          PerfectScrollbar: { template: '<div><slot /></div>' },
+          VIcon: true,
+        },
+      },
+    })
+    await wrapper.find('textarea').setValue('分析插件')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    const renderedSegments = wrapper.findAll('.agent-assistant-segments > *')
+    expect(renderedSegments).toHaveLength(3)
+    expect(renderedSegments[0].text()).toContain('查询了 2 次数据，查看了 1 个目录')
+    expect(renderedSegments[1].classes()).toContain('agent-assistant-message__bubble')
+    expect(renderedSegments[1].text()).toBe('继续分析。')
+    expect(renderedSegments[2].text()).toContain('读取了 2 个文件')
+
+    wrapper.unmount()
+  })
+
+  it('renders non-verbose tool count updates before later assistant text arrives', async () => {
+    const primaryStream = createControllableAgentStream()
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/message/agent/stream') && init?.method === 'POST') {
+        return primaryStream.response
+      }
+      return createAgentResponse([])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const wrapper = shallowMount(AgentAssistantPanel, {
+      props: { modelValue: true },
+      global: {
+        stubs: {
+          VDialog: slotContainerStub,
+          AgentMarkdownContent: agentMarkdownContentStub,
+          IconBtn: { template: '<button><slot /></button>' },
+          PerfectScrollbar: { template: '<div><slot /></div>' },
+          VIcon: true,
+        },
+      },
+    })
+    await wrapper.find('textarea').setValue('实时查看工具状态')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    primaryStream.emit(legacySseFrame({ type: 'start', session_id: 'web-agent:live-tool-summary' }))
+    primaryStream.emit(legacySseFrame({ type: 'tool', message: '（执行了 1 次搜索）' }))
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushPromises()
+
+    expect(wrapper.findAll('.agent-assistant-tool')).toHaveLength(1)
+    expect(wrapper.find('.agent-assistant-tool').text()).toContain('执行了 1 次搜索')
+
+    primaryStream.emit(legacySseFrame({ type: 'tool', message: '（执行了 1 次搜索）' }))
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushPromises()
+
+    // 第二次统计仍在同一个助手消息中实时合并，后续正文尚未到达。
+    expect(wrapper.findAll('.agent-assistant-tool')).toHaveLength(1)
+    expect(wrapper.find('.agent-assistant-tool').text()).toContain('执行了 2 次搜索')
+    const activeSnapshot = JSON.parse(localStorage.getItem('moviepilot-agent-assistant-state:user:42') || '{}')
+    const activeAssistant = activeSnapshot.messages.find((message: { role: string }) => message.role === 'assistant')
+    expect(activeAssistant.content).toBe('')
+
+    primaryStream.emit(legacySseFrame({ type: 'delta', content: '搜索完成。' }))
+    primaryStream.emit(legacySseFrame({ type: 'done' }))
+    primaryStream.close()
+    await flushPromises()
+
+    expect(wrapper.find('.agent-assistant-tool').text()).toContain('执行了 2 次搜索')
+    expect(wrapper.text()).toContain('搜索完成。')
+    wrapper.unmount()
+  })
+
+  it('coalesces consecutive text deltas into one UI update before a terminal event', async () => {
+    const streamEvents = [
+      { type: 'start', session_id: 'web-agent:coalesced' },
+      ...Array.from({ length: 100 }, (_item, index) => ({ type: 'delta', content: String(index % 10) })),
+      { type: 'done' },
+    ]
+    const streamBody = streamEvents.map(event => `data: ${JSON.stringify(event)}\n\n`).join('')
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).endsWith('/message/agent/stream') && init?.method === 'POST') {
+          return new Response(streamBody, {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' },
+          })
+        }
+        return createAgentResponse([])
+      }),
+    )
+
+    const wrapper = shallowMount(AgentAssistantPanel, {
+      props: { modelValue: true },
+      global: {
+        stubs: {
+          VDialog: slotContainerStub,
+          AgentMarkdownContent: agentMarkdownContentStub,
+          IconBtn: { template: '<button><slot /></button>' },
+          PerfectScrollbar: { template: '<div><slot /></div>' },
+          VIcon: true,
+        },
+      },
+    })
+    await wrapper.find('textarea').setValue('测试突发事件')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    expect(wrapper.emitted('assistant-preview')).toHaveLength(1)
+    expect(wrapper.find('.agent-assistant-message--assistant .agent-assistant-message__bubble').text()).toBe(
+      Array.from({ length: 100 }, (_item, index) => String(index % 10)).join(''),
+    )
+
+    wrapper.unmount()
+  })
+})
+
+describe('AgentAssistantPanel agent host bridge', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    localStorage.clear()
+    identityState.auth.token = 'account-a-token'
+    identityState.user.getUserID = 42
+    identityState.user.getUserName = 'Tester'
+    identityState.user.superUser = false
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('fills the draft into the input without sending a message', async () => {
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(async () =>
+      createAgentResponse([]),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mountPanel()
+    await flushPromises()
+    fetchMock.mockClear()
+
+    ;(wrapper.vm as unknown as { setDraft: (draft: string) => void }).setDraft('帮我看看下载任务')
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(1000)
+
+    expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe('帮我看看下载任务')
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/message/agent/stream'))).toBe(false)
+    expect(wrapper.findAll('.agent-assistant-message--user')).toHaveLength(0)
+
+    wrapper.unmount()
+  })
+
+  it('shows the active pet avatar and name in the header, empty state and assistant messages', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => createAgentResponse([])),
+    )
+    localStorage.setItem(
+      'moviepilot-agent-assistant-state:user:42',
+      JSON.stringify({
+        sessionId: 'web-agent:pet-avatar',
+        messages: [
+          {
+            id: 'assistant-pet',
+            role: 'assistant',
+            content: '你好',
+            createdAt: Date.now(),
+            status: 'done',
+            tools: [],
+            segments: [{ type: 'text', content: '你好' }],
+            attachments: [],
+            choices: [],
+          },
+        ],
+      }),
+    )
+    const pet = {
+      plugin_id: 'PetPlugin',
+      source_plugin_id: 'PetPlugin',
+      plugin_name: '桌宠',
+      key: 'girl',
+      name: '小映',
+      mode: 'stage',
+      component: 'AgentPet',
+      api_version: 1,
+      preview_url: '/preview.png',
+      avatar_url: '/avatar.png',
+    }
+    const wrapper = mountPanel({ pet })
+    await flushPromises()
+
+    expect(wrapper.get('.agent-assistant-modal').attributes('aria-label')).toBe('小映')
+    expect(wrapper.get('.agent-assistant-title').text()).toContain('小映')
+    expect(wrapper.find('.agent-assistant-title__mark img').attributes('src')).toBe('/avatar.png')
+    expect(wrapper.find('.agent-assistant-title__mark .agent-assistant-mini-bot').exists()).toBe(false)
+    const meta = wrapper.get('.agent-assistant-message--assistant .agent-assistant-message__meta')
+    expect(meta.text()).toContain('小映')
+    expect(meta.find('img').attributes('src')).toBe('/avatar.png')
+
+    // 头像图全部加载失败时退回内置机器人图标。
+    await wrapper.get('.agent-assistant-title__mark img').trigger('error')
+    await wrapper.get('.agent-assistant-title__mark img').trigger('error')
+    expect(wrapper.find('.agent-assistant-title__mark .agent-assistant-mini-bot').exists()).toBe(true)
+
+    // 切回内置机器人时保持原名称与图标。
+    await wrapper.setProps({ pet: null })
+    expect(wrapper.get('.agent-assistant-title').text()).toContain('agentAssistant.title')
+    expect(wrapper.get('.agent-assistant-message--assistant .agent-assistant-message__meta').text()).toContain(
+      'agentAssistant.assistant',
+    )
+    wrapper.unmount()
+  })
+
+  it('shows the pet avatar in the empty state instead of the sparkles mark', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => createAgentResponse([])),
+    )
+    const wrapper = mountPanel({
+      pet: {
+        plugin_id: 'PetPlugin',
+        source_plugin_id: 'PetPlugin',
+        plugin_name: '桌宠',
+        key: 'girl',
+        name: '小映',
+        mode: 'renderer',
+        component: 'AgentPet',
+        api_version: 1,
+        preview_url: '/preview.png',
+        avatar_url: null,
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.get('.agent-assistant-empty__mark img').attributes('src')).toBe('/preview.png')
+    wrapper.unmount()
+  })
+
+  it('opens the avatar picker inside the panel and returns to the conversation', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => createAgentResponse([])),
+    )
+    const wrapper = mountPanel()
+    await flushPromises()
+    const toggle = wrapper.get('.agent-assistant-pet-toggle')
+
+    expect(toggle.attributes('aria-label')).toBe('agentAssistant.pet.change')
+    expect(toggle.attributes('title')).toBe('agentAssistant.pet.change')
+    expect(wrapper.find('.agent-assistant-pet-picker').exists()).toBe(false)
+
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-pressed')).toBe('true')
+    expect(wrapper.find('.agent-assistant-pet-picker').exists()).toBe(true)
+    expect((wrapper.get('.agent-assistant-messages').element as HTMLElement).style.display).toBe('none')
+    expect((wrapper.get('.agent-assistant-composer').element as HTMLElement).style.display).toBe('none')
+
+    // Esc 先回到对话，不直接关闭面板。
+    await wrapper.get('textarea').trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+    expect(wrapper.find('.agent-assistant-pet-picker').exists()).toBe(false)
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+
+    await toggle.trigger('click')
+    ;(wrapper.vm as unknown as { setDraft: (draft: string) => void }).setDraft('草稿')
+    await flushPromises()
+    expect(wrapper.find('.agent-assistant-pet-picker').exists()).toBe(false)
+    expect((wrapper.get('.agent-assistant-messages').element as HTMLElement).style.display).toBe('')
+
+    wrapper.unmount()
+  })
+
+  it('appends a draft after existing input instead of overwriting it', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => createAgentResponse([])),
+    )
+    const wrapper = mountPanel()
+    await flushPromises()
+    await wrapper.get('textarea').setValue('我正在写的问题  ')
+
+    ;(wrapper.vm as unknown as { setDraft: (draft: string) => void }).setDraft('插件草稿')
+    await flushPromises()
+
+    expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe('我正在写的问题\n\n插件草稿')
+    wrapper.unmount()
+  })
+
+  it('does not stack the same draft again when the input already ends with it', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => createAgentResponse([])),
+    )
+    const wrapper = mountPanel()
+    await flushPromises()
+    const setDraft = (wrapper.vm as unknown as { setDraft: (draft: string) => void }).setDraft
+
+    setDraft('插件草稿')
+    setDraft('插件草稿')
+    await flushPromises()
+    expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe('插件草稿')
+
+    await wrapper.get('textarea').setValue('我的问题')
+    setDraft('插件草稿')
+    setDraft('插件草稿')
+    await flushPromises()
+    expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe('我的问题\n\n插件草稿')
+    wrapper.unmount()
+  })
+
+  it('reports tool, choice and terminal stream phases for the host', async () => {
+    const primaryStream = createControllableAgentStream()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).endsWith('/message/agent/stream') && init?.method === 'POST') return primaryStream.response
+        return createAgentResponse([])
+      }),
+    )
+    const wrapper = mountPanel()
+    await wrapper.find('textarea').setValue('检查媒体状态')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    primaryStream.emit(
+      legacySseFrame({
+        type: 'tool',
+        status: 'running',
+        tool_id: 'tool-1',
+        tool_name: 'search_media',
+        message: '搜索',
+      }),
+    )
+    primaryStream.emit(legacySseFrame({ type: 'tool', status: 'done', tool_id: 'tool-1' }))
+    primaryStream.emit(legacySseFrame({ type: 'choice', choice: { id: 'choice-1', prompt: '选择', buttons: [] } }))
+    primaryStream.emit(legacySseFrame({ type: 'done' }))
+    primaryStream.close()
+    await flushPromises()
+
+    expect(wrapper.emitted('stream-phase')?.map(([event]) => event)).toEqual([
+      { type: 'tool', id: 'tool-1', name: 'search_media', status: 'running' },
+      { type: 'tool', id: 'tool-1', name: null, status: 'done' },
+      { type: 'choice' },
+      { type: 'done' },
+    ])
+
+    wrapper.unmount()
+  })
+
+  it('refreshes the current completed conversation when the panel opens', async () => {
+    const now = Date.now()
+    const oldMessage = {
+      id: 'answer-sync',
+      role: 'assistant',
+      content: '缓存中的旧回复',
+      createdAt: now - 2000,
+      status: 'done',
+    }
+    localStorage.setItem(
+      'moviepilot-agent-assistant-state:user:42',
+      JSON.stringify({ sessionId: 'web-sync', messages: [oldMessage] }),
+    )
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith('/sessions/web-sync'))
+        return createAgentResponse({
+          session_id: 'web-agent:sync',
+          client_session_id: 'web-sync',
+          updated_at: new Date(now).toISOString(),
+          is_processing: false,
+          messages: [
+            {
+              ...oldMessage,
+              content: '服务端的新回复',
+              tools: [
+                {
+                  id: 'unfinished-tool',
+                  message: '未返回完成状态的工具',
+                  tool_name: 'search_media',
+                  status: 'running',
+                },
+              ],
+            },
+          ],
+        })
+      return createAgentResponse([])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mountPanel()
+    await flushPromises()
+    expect(wrapper.text()).toContain('服务端的新回复')
+    expect(wrapper.get('.agent-assistant-tool v-icon-stub').attributes('icon')).toBe('mdi-alert-circle-outline')
+    expect(wrapper.text()).not.toContain('缓存中的旧回复')
+    expect(fetchMock.mock.calls.some(([input]) => String(input).endsWith('/sessions/web-sync'))).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('shows saved progress while recovery is pending and keeps the unsaved current turn', async () => {
+    const now = Date.now()
+    const oldMessage = {
+      id: 'answer-pending',
+      role: 'assistant',
+      content: '先前进展',
+      createdAt: now - 2000,
+      status: 'done',
+    }
+    localStorage.setItem(
+      'moviepilot-agent-assistant-state:user:42',
+      JSON.stringify({
+        sessionId: 'web-pending',
+        streamRecovery: { sessionId: 'web-pending', startedAt: now - 1000, attempts: 0 },
+        messages: [
+          oldMessage,
+          { id: 'unsaved-user', role: 'user', content: '本轮补充要求', createdAt: now - 1000, status: 'done' },
+          {
+            id: 'unsaved-answer',
+            role: 'assistant',
+            content: '尚未落库的输出',
+            createdAt: now - 500,
+            status: 'streaming',
+          },
+        ],
+      }),
+    )
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).endsWith('/sessions/web-pending'))
+          return createAgentResponse({
+            session_id: 'web-agent:pending',
+            client_session_id: 'web-pending',
+            updated_at: new Date(now).toISOString(),
+            is_processing: true,
+            messages: [{ ...oldMessage, content: '服务端已保存的新进展' }],
+          })
+        return createAgentResponse([])
+      }),
+    )
+    const wrapper = mountPanel()
+    await vi.advanceTimersByTimeAsync(0)
+    await flushPromises()
+    expect(wrapper.text()).toContain('服务端已保存的新进展')
+    expect(wrapper.text()).toContain('本轮补充要求')
+    expect(wrapper.text()).toContain('尚未落库的输出')
+    expect(
+      JSON.parse(localStorage.getItem('moviepilot-agent-assistant-state:user:42') || '{}').streamRecovery,
+    ).not.toBeNull()
+    wrapper.unmount()
+  })
+
+  it('ignores an opening snapshot that arrives after a new stream has started', async () => {
+    const now = Date.now()
+    const detail = createDeferred<Response>()
+    const primaryStream = createControllableAgentStream()
+    localStorage.setItem(
+      'moviepilot-agent-assistant-state:user:42',
+      JSON.stringify({
+        sessionId: 'web-sync-race',
+        messages: [{ id: 'cached', role: 'assistant', content: '旧记录', status: 'done', createdAt: now - 1000 }],
+      }),
+    )
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).endsWith('/sessions/web-sync-race')) return detail.promise
+        if (String(input).endsWith('/message/agent/stream')) return primaryStream.response
+        return createAgentResponse([])
+      }),
+    )
+    const wrapper = mountPanel()
+    await wrapper.find('textarea').setValue('新请求')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    primaryStream.emit(legacySseFrame({ type: 'delta', content: '本轮新输出' }))
+    await vi.advanceTimersByTimeAsync(20)
+    primaryStream.emit(legacySseFrame({ type: 'done' }))
+    primaryStream.close()
+    await flushPromises()
+    detail.resolve(
+      createAgentResponse({
+        session_id: 'web-sync-race',
+        updated_at: new Date(now).toISOString(),
+        is_processing: false,
+        messages: [
+          { id: 'old-server', role: 'assistant', content: '迟到的旧快照', status: 'done', createdAt: now - 1000 },
+        ],
+      }),
+    )
+    await flushPromises()
+    expect(wrapper.text()).toContain('本轮新输出')
+    expect(wrapper.get('.agent-assistant-messages').text()).not.toContain('迟到的旧快照')
+    wrapper.unmount()
+  })
+
+  it('collapses an accepted choice and does not dispatch an already accepted callback again', async () => {
+    const now = Date.now()
+    const choice = {
+      id: 'choice-repeat',
+      title: '继续任务',
+      prompt: '是否继续补齐？',
+      status: 'pending',
+      buttons: [
+        { label: '继续补齐', callback_data: 'choice:continue' },
+        { label: '停止', callback_data: 'choice:stop' },
+      ],
+    }
+    const message = {
+      id: 'choice-message',
+      role: 'assistant',
+      content: '',
+      status: 'done',
+      createdAt: now,
+      choices: [choice],
+    }
+    localStorage.setItem(
+      'moviepilot-agent-assistant-state:user:42',
+      JSON.stringify({ sessionId: 'web-choice-repeat', messages: [message] }),
+    )
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith('/sessions/web-choice-repeat'))
+        return createAgentResponse({
+          session_id: 'web-choice-repeat',
+          updated_at: new Date(now).toISOString(),
+          is_processing: false,
+          messages: [message],
+        })
+      if (url.endsWith('/message/agent/callback'))
+        return createAgentResponse({
+          already_selected: true,
+          message: '继续补齐',
+          choice_selection: { choice_id: choice.id, selected_label: '继续补齐', selected_value: '继续补齐' },
+        })
+      return createAgentResponse([])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mountPanel()
+    await flushPromises()
+    await wrapper.find('.agent-assistant-choice__button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.agent-assistant-choice__buttons').exists()).toBe(false)
+    expect(wrapper.get('details.agent-assistant-choice__details').attributes('open')).toBeUndefined()
+    expect(wrapper.get('summary').text()).toContain('agentAssistant.choiceSelected')
+    expect(wrapper.get('details .agent-assistant-choice__prompt').text()).toContain('是否继续补齐')
+    expect(fetchMock.mock.calls.some(([input]) => String(input).endsWith('/message/agent/stream'))).toBe(false)
+    const stored = JSON.parse(localStorage.getItem('moviepilot-agent-assistant-state:user:42') || '{}')
+    expect(stored.messages[0].choices[0]).toMatchObject({ status: 'selected', selected_label: '继续补齐' })
+    wrapper.unmount()
+  })
+
+  it('restores a selected choice without reviving its buttons on a new device', async () => {
+    const now = Date.now()
+    const pending = {
+      id: 'choice-device',
+      title: '继续',
+      prompt: '选择后继续',
+      status: 'pending',
+      buttons: [{ label: '继续', callback_data: 'choice:device' }],
+    }
+    const message = {
+      id: 'choice-device-message',
+      role: 'assistant',
+      content: '',
+      createdAt: now,
+      status: 'done',
+      choices: [pending],
+    }
+    localStorage.setItem(
+      'moviepilot-agent-assistant-state:user:42',
+      JSON.stringify({ sessionId: 'web-choice-device', messages: [message] }),
+    )
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).endsWith('/sessions/web-choice-device'))
+          return createAgentResponse({
+            session_id: 'web-choice-device',
+            updated_at: new Date(now).toISOString(),
+            is_processing: false,
+            messages: [
+              {
+                ...message,
+                choices: [{ ...pending, status: 'selected', selected_label: '继续', selected_value: 'continue' }],
+              },
+            ],
+          })
+        return createAgentResponse([])
+      }),
+    )
+    const wrapper = mountPanel()
+    await flushPromises()
+    expect(wrapper.find('.agent-assistant-choice__button').exists()).toBe(false)
+    expect(wrapper.find('summary.agent-assistant-choice__selected').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('finishes a tool in its original segment even when its terminal event names the continuation', async () => {
+    const stream = createControllableAgentStream()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) =>
+        String(input).endsWith('/message/agent/stream') ? stream.response : createAgentResponse([]),
+      ),
+    )
+    const wrapper = mountPanel()
+    await wrapper.find('textarea').setValue('执行任务')
+    await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    stream.emit(legacySseFrame({ type: 'start', session_id: 'web-tools', assistant_message_id: 'before-tools' }))
+    stream.emit(
+      legacySseFrame({
+        type: 'tool',
+        tool_id: 'original-tool',
+        status: 'running',
+        message: '原工具',
+        assistant_message_id: 'before-tools',
+      }),
+    )
+    stream.emit(
+      legacySseFrame({
+        type: 'steering',
+        status: 'applied',
+        message_id: 'steering-tools',
+        content: '追加要求',
+        assistant_message_id: 'before-tools',
+        continuation_message_id: 'after-tools',
+      }),
+    )
+    stream.emit(
+      legacySseFrame({
+        type: 'tool',
+        tool_id: 'new-tool',
+        status: 'running',
+        message: '新工具',
+        assistant_message_id: 'after-tools',
+      }),
+    )
+    stream.emit(
+      legacySseFrame({ type: 'tool', tool_id: 'original-tool', status: 'done', assistant_message_id: 'after-tools' }),
+    )
+    await flushPromises()
+    const tools = wrapper.findAll('.agent-assistant-tool')
+    expect(tools[0].find('v-icon-stub').attributes('icon')).toBe('mdi-check-circle-outline')
+    expect(tools[1].find('v-icon-stub').attributes('icon')).toBe('line-md:loading-twotone-loop')
+    stream.emit(legacySseFrame({ type: 'done', assistant_message_id: 'after-tools' }))
+    stream.close()
+    await flushPromises()
+    expect(wrapper.findAll('.agent-assistant-tool')[1].find('v-icon-stub').attributes('icon')).toBe(
+      'mdi-alert-circle-outline',
+    )
+    wrapper.unmount()
+  })
+
+  it('matches only current-turn user echoes and keeps terminal tools from a shorter server snapshot', async () => {
+    const now = Date.now()
+    const oldUser = { id: 'old-user', role: 'user', content: '再检查一次', createdAt: now - 3000, status: 'done' }
+    const oldAnswer = { id: 'old-answer', role: 'assistant', content: '旧答复', createdAt: now - 2500, status: 'done' }
+    const currentUser = { ...oldUser, id: 'local-user', createdAt: now - 1000 }
+    const currentAnswer = {
+      id: 'current-answer',
+      role: 'assistant',
+      content: '已经收到的完整进展',
+      createdAt: now - 500,
+      status: 'streaming',
+      tools: [{ id: 'saved-tool', message: '工具进展', tool_name: 'search_media', status: 'running' }],
+    }
+    localStorage.setItem(
+      'moviepilot-agent-assistant-state:user:42',
+      JSON.stringify({
+        sessionId: 'web-merge',
+        messages: [oldUser, oldAnswer, currentUser, currentAnswer],
+        streamRecovery: { sessionId: 'web-merge', startedAt: now - 1000, attempts: 0 },
+      }),
+    )
+    let snapshots = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (!String(input).endsWith('/sessions/web-merge')) return createAgentResponse([])
+        snapshots += 1
+        return createAgentResponse({
+          session_id: 'web-merge',
+          updated_at: new Date(now).toISOString(),
+          is_processing: true,
+          messages:
+            snapshots === 1
+              ? [oldUser, oldAnswer]
+              : [
+                  oldUser,
+                  oldAnswer,
+                  { ...currentUser, id: 'server-user' },
+                  { ...currentAnswer, content: '进展', tools: [{ ...currentAnswer.tools[0], status: 'done' }] },
+                ],
+        })
+      }),
+    )
+    const wrapper = mountPanel()
+    await vi.advanceTimersByTimeAsync(0)
+    await flushPromises()
+    expect(wrapper.findAll('.agent-assistant-message--user')).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(1200)
+    await flushPromises()
+    expect(wrapper.findAll('.agent-assistant-message--user')).toHaveLength(2)
+    expect(wrapper.get('.agent-assistant-messages').text()).toContain('已经收到的完整进展')
+    expect(wrapper.get('.agent-assistant-tool v-icon-stub').attributes('icon')).toBe('mdi-check-circle-outline')
+    wrapper.unmount()
+  })
+
+  it.each(['error', 'stop'])(
+    'closes tools in every steering segment on %s without reporting success',
+    async terminal => {
+      const stream = createControllableAgentStream()
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL) =>
+          String(input).endsWith('/message/agent/stream') ? stream.response : createAgentResponse([]),
+        ),
+      )
+      const wrapper = mountPanel()
+      await wrapper.find('textarea').setValue('检查任务')
+      await wrapper.find('textarea').trigger('keydown', { key: 'Enter' })
+      await flushPromises()
+      stream.emit(
+        legacySseFrame({ type: 'start', session_id: 'web-terminal', assistant_message_id: 'before-terminal' }),
+      )
+      stream.emit(
+        legacySseFrame({ type: 'tool', tool_id: 'unfinished-before', status: 'running', message: '前段工具' }),
+      )
+      stream.emit(
+        legacySseFrame({
+          type: 'steering',
+          status: 'applied',
+          message_id: 'steer-terminal',
+          content: '补充要求',
+          assistant_message_id: 'before-terminal',
+          continuation_message_id: 'after-terminal',
+        }),
+      )
+      stream.emit(
+        legacySseFrame({
+          type: 'tool',
+          tool_id: 'unfinished-after',
+          status: 'running',
+          message: '后段工具',
+          assistant_message_id: 'after-terminal',
+        }),
+      )
+      await flushPromises()
+      if (terminal === 'stop') await wrapper.get('.agent-assistant-stop').trigger('click')
+      else
+        stream.emit(legacySseFrame({ type: 'error', message: '本轮执行失败', assistant_message_id: 'after-terminal' }))
+      await flushPromises()
+      expect(wrapper.findAll('.agent-assistant-tool').map(tool => tool.get('v-icon-stub').attributes('icon'))).toEqual([
+        'mdi-alert-circle-outline',
+        'mdi-alert-circle-outline',
+      ])
+      stream.emit(legacySseFrame({ type: 'done' }))
+      stream.close()
+      await flushPromises()
+      wrapper.unmount()
+    },
+  )
+
+  it('sends log diagnostics through the ordinary chat stream and keeps the user draft', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/message/agent/stream') && init?.method === 'POST') {
+        return createAgentStreamResponse([legacySseFrame({ type: 'done' })])
+      }
+      return createAgentResponse([])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mountPanel()
+    await wrapper.get('textarea').setValue('尚未发送的草稿')
+
+    await (wrapper.vm as unknown as { startDiagnostic: (prompt: string) => Promise<void> }).startDiagnostic(
+      '分析 moviepilot.log',
+    )
+    await flushPromises()
+
+    const request = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/message/agent/stream'))
+    const body = JSON.parse(String(request?.[1]?.body))
+    expect(body).toMatchObject({ text: '分析 moviepilot.log' })
+    expect(body).not.toHaveProperty('diagnostic')
+    expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe('尚未发送的草稿')
+
+    wrapper.unmount()
+  })
+
+  it('refuses log diagnostics while a run is active instead of steering into it', async () => {
+    const stream = createControllableAgentStream()
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/message/agent/stream') && init?.method === 'POST') return stream.response
+      return createAgentResponse([])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mountPanel()
+    await wrapper.get('textarea').setValue('正在分析的问题')
+    await wrapper.get('textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    await (wrapper.vm as unknown as { startDiagnostic: (prompt: string) => Promise<void> }).startDiagnostic(
+      '分析插件日志',
+    )
+    await flushPromises()
+
+    expect(fetchMock.mock.calls.filter(([input]) => String(input).endsWith('/message/agent/stream'))).toHaveLength(1)
+    expect(wrapper.text()).toContain('agentAssistant.diagnosticBusy')
+
+    stream.emit(legacySseFrame({ type: 'done' }))
+    stream.close()
+    await flushPromises()
+    wrapper.unmount()
+  })
+
+  it('skips loading admin slash commands for regular users and loads them for superusers', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/message/agent/commands')) {
+        return createAgentResponse([{ command: '/restart', description: '重启系统' }])
+      }
+      return createAgentResponse([])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    identityState.user.superUser = false
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    const textarea = wrapper.get('textarea')
+    await textarea.setValue('/r')
+    await textarea.trigger('input')
+    await flushPromises()
+
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/message/agent/commands'))).toBe(false)
+    expect(wrapper.find('.agent-assistant-commands').exists()).toBe(false)
+    expect(wrapper.find('.agent-assistant-error').exists()).toBe(false)
+
+    identityState.user.superUser = true
+    await textarea.setValue('/re')
+    await textarea.trigger('input')
+    await flushPromises()
+
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/message/agent/commands'))).toBe(true)
+    expect(wrapper.text()).toContain('/restart')
+
+    identityState.user.superUser = false
+    await flushPromises()
+    expect(wrapper.find('.agent-assistant-commands').exists()).toBe(false)
+    wrapper.unmount()
+  })
+})

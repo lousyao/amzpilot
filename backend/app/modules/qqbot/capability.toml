@@ -1,0 +1,27 @@
+schema_version = 1
+id = "QQBotModule"
+kind = "host_module"
+entrypoint = "app.modules.qqbot:QQBotModule"
+depends_on = []
+
+[metadata]
+name = "QQ"
+type = "notification"
+subtype = "QQ"
+priority = 10
+
+channel_api_version = 1
+channel_extension = "app.modules.qqbot.channel:QQPlatform"
+
+channel_interaction = true
+
+[activation]
+policy = "when_configured"
+watch = ["Notifications", "ChannelSettings"]
+
+[activation.selector]
+kind = "system_config_item"
+key = "Notifications"
+match_field = "type"
+match_value = "qqbot"
+enabled_field = "enabled"

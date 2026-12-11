@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" role="img" aria-label="AmzPilot">
+  <title>AmzPilot 选品库</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#232F3E"/>
+      <stop offset="1" stop-color="#37475A"/>
+    </linearGradient>
+    <linearGradient id="arrow" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#FF9900"/>
+      <stop offset="1" stop-color="#FFB84D"/>
+    </linearGradient>
+  </defs>
+
+  <!-- 圆角方底 -->
+  <rect x="8" y="8" width="176" height="176" rx="40" fill="url(#bg)"/>
+
+  <!-- 罗盘外环 -->
+  <circle cx="96" cy="96" r="64" fill="none" stroke="#FFFFFF" stroke-opacity=".16" stroke-width="4"/>
+  <circle cx="96" cy="96" r="52" fill="none" stroke="#FFFFFF" stroke-opacity=".10" stroke-width="2"/>
+
+  <!-- 刻度 -->
+  <g stroke="#FFFFFF" stroke-opacity=".35" stroke-width="3" stroke-linecap="round">
+    <path d="M96 32v10"/>
+    <path d="M96 150v10"/>
+    <path d="M32 96h10"/>
+    <path d="M150 96h10"/>
+  </g>
+
+  <!-- 上升箭头（选品增长 / 导航指向）-->
+  <path d="M56 128 L88 96 L108 116 L140 68" fill="none" stroke="url(#arrow)" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M118 68 H140 V90" fill="none" stroke="url(#arrow)" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- 亚马逊式微笑（底部弧线）-->
+  <path d="M64 148 Q96 166 128 148" fill="none" stroke="#FF9900" stroke-width="4" stroke-linecap="round" stroke-opacity=".8"/>
+</svg>

@@ -1,0 +1,9 @@
+LICENSE
+README.md
+pyproject.toml
+version.py
+moviepilot.egg-info/PKG-INFO
+moviepilot.egg-info/SOURCES.txt
+moviepilot.egg-info/dependency_links.txt
+moviepilot.egg-info/requires.txt
+moviepilot.egg-info/top_level.txt

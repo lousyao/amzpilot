@@ -1,0 +1,847 @@
+"""
+Amazon 商品只读数据接口。
+
+V2 先复用 V1 已采集到的本地商品快照 ``backend/data/amz_catalog.db``，
+用于推荐页和探索页，不参与 MP 原有媒体业务数据。
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections import OrderedDict
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Literal, Optional
+from urllib.parse import urlparse
+
+import httpx
+from fastapi import Depends, HTTPException, Query
+from starlette.responses import Response
+
+from app.adapters.web.security.access import verify_token
+from app.api.response import ResponseAPIRouter
+from app.application.amz.enrich import queue_library_asin
+from app.application.amz.recommend import fetch_board
+from app.schemas.token import TokenPayload
+
+router = ResponseAPIRouter()
+
+_DB_PATH = Path(__file__).resolve().parents[3] / "data" / "amz_catalog.db"
+_USER_DB_PATH = Path(__file__).resolve().parents[3] / "config" / "user.db"
+
+# 商品图代理缓存：榜单页一次要拉十几张，缓存后翻页/切来源不再回源
+_IMAGE_CACHE: "OrderedDict[str, tuple[bytes, str]]" = OrderedDict()
+_IMAGE_CACHE_MAX = 240
+
+_PRODUCT_FIELDS = """
+    p.asin,
+    p.title,
+    p.image_url,
+    p.price,
+    p.rating,
+    p.reviews,
+    p.category_name,
+    p.product_url,
+    p.bsr_root,
+    p.bsr_sub,
+    p.bsr_root_name,
+    p.bsr_sub_name,
+    p.listed_days,
+    p.first_seen,
+    p.last_seen
+"""
+
+
+def _connect() -> sqlite3.Connection:
+    """以只读方式打开采集快照，避免开发服务写坏 V1 数据。"""
+    conn = sqlite3.connect(f"file:{_DB_PATH.as_posix()}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _row_to_product(row: sqlite3.Row) -> dict[str, Any]:
+    """把数据库行收敛为前端商品卡片需要的字段。"""
+    return {
+        "asin": row["asin"],
+        "title": row["title"] or "",
+        "image_url": row["image_url"] or "",
+        "price": row["price"],
+        "rating": row["rating"],
+        "reviews": row["reviews"],
+        "category": row["category_name"] or "",
+        "url": row["product_url"] or f"https://www.amazon.com/dp/{row['asin']}",
+        "bsr_root": row["bsr_root"],
+        "bsr_sub": row["bsr_sub"],
+        "bsr_root_name": row["bsr_root_name"] or "",
+        "bsr_sub_name": row["bsr_sub_name"] or "",
+        "listed_days": row["listed_days"],
+        "first_seen": row["first_seen"],
+        "last_seen": row["last_seen"],
+    }
+
+
+def _connect_user() -> Optional[sqlite3.Connection]:
+    """只读打开 MP 主库；文件不存在时返回 None。"""
+    if not _USER_DB_PATH.exists():
+        return None
+    conn = sqlite3.connect(f"file:{_USER_DB_PATH.as_posix()}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _iso(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    return str(value)
+
+
+def _catalog_category_path(conn: sqlite3.Connection, node_id: str) -> list[str]:
+    """沿 category_tree 向上补完整类目路径。"""
+    tree = {
+        row["node_id"]: (row["name"], row["parent_id"])
+        for row in conn.execute("SELECT node_id, name, parent_id FROM category_tree")
+    }
+    names: list[str] = []
+    current = node_id
+    hops = 0
+    while current and current in tree and hops < 8:
+        name, parent_id = tree[current]
+        if name:
+            names.insert(0, name)
+        current = parent_id
+        hops += 1
+    return names
+
+
+def _detail_from_catalog(asin: str) -> Optional[dict[str, Any]]:
+    """从 V1 采集快照读取完整商品详情（推荐/探索页的数据源）。"""
+    if not _DB_PATH.exists():
+        return None
+    with _connect() as conn:
+        row = conn.execute("SELECT * FROM products WHERE asin = ? LIMIT 1", (asin,)).fetchone()
+        if row is None:
+            return None
+        category_rows = conn.execute(
+            """
+            SELECT node_id, category_id, category_name, rank, hit_count, last_seen
+            FROM product_categories
+            WHERE asin = ? AND is_direct = 1
+            ORDER BY rank ASC
+            """,
+            (asin,),
+        ).fetchall()
+        categories = []
+        for item in category_rows:
+            path = _catalog_category_path(conn, item["node_id"])
+            categories.append(
+                {
+                    "node_id": item["node_id"],
+                    "category_id": item["category_id"],
+                    "name": item["category_name"] or (path[-1] if path else ""),
+                    "path_names": path,
+                    "rank": item["rank"],
+                    "hit_count": item["hit_count"],
+                    "last_seen": _iso(item["last_seen"]),
+                }
+            )
+        category_name = row["category_name"] or ""
+        if category_name.strip().lower() in ("", "new releases") and categories:
+            category_name = categories[0]["name"]
+        return {
+            "asin": row["asin"],
+            "title": row["title"] or "",
+            "brand": row["brand"] or "",
+            "image_url": row["image_url"] or "",
+            "product_url": row["product_url"] or f"https://www.amazon.com/dp/{row['asin']}",
+            "category_name": category_name,
+            "rank": row["rank"],
+            "price": row["price"],
+            "list_price": row["list_price"],
+            "rating": row["rating"],
+            "reviews": row["reviews"],
+            "sales_30d": row["sales_30d"],
+            "sales_30d_child": row["sales_30d_child"],
+            "revenue_30d": row["revenue_30d"],
+            "fba_fee": row["fba_fee"],
+            "bsr": row["bsr"],
+            "bsr_root": row["bsr_root"],
+            "bsr_root_name": row["bsr_root_name"] or "",
+            "bsr_sub": row["bsr_sub"],
+            "bsr_sub_name": row["bsr_sub_name"] or "",
+            "listed_days": row["listed_days"],
+            "street_date": row["street_date"] or "",
+            "date_first_available": row["date_first_available"] or "",
+            "seller": row["seller"] or "",
+            "merchant": row["merchant"] or "",
+            "stock": row["stock"],
+            "availability": row["availability"] or "",
+            "variants": row["variants"],
+            "package_length_in": row["package_length_in"],
+            "package_width_in": row["package_width_in"],
+            "package_height_in": row["package_height_in"],
+            "package_weight_lb": row["package_weight_lb"],
+            "first_seen": _iso(row["first_seen"]),
+            "last_seen": _iso(row["last_seen"]),
+            "categories": categories,
+            "source": "v1-catalog",
+        }
+
+
+def _user_category_path(
+    by_node: dict[str, sqlite3.Row], node_id: str
+) -> list[str]:
+    names: list[str] = []
+    current = node_id
+    hops = 0
+    while current and current in by_node and hops < 8:
+        row = by_node[current]
+        if row["name"]:
+            names.insert(0, row["name"])
+        current = row["parent_node_id"]
+        hops += 1
+    return names
+
+
+def _detail_from_user(asin: str) -> Optional[dict[str, Any]]:
+    """MP 主库兜底：新采集入库但还没进 V1 快照的商品。"""
+    conn = _connect_user()
+    if conn is None:
+        return None
+    with conn:
+        row = conn.execute(
+            "SELECT * FROM amz_products WHERE asin = ? ORDER BY last_seen DESC LIMIT 1",
+            (asin,),
+        ).fetchone()
+        if row is None:
+            return None
+        tree_rows = conn.execute(
+            "SELECT node_id, name, parent_node_id FROM amz_categories WHERE site_id = ?",
+            (row["site_id"],),
+        ).fetchall()
+        by_node = {item["node_id"]: item for item in tree_rows}
+        category_rows = conn.execute(
+            """
+            SELECT node_id, category_name, level, rank, last_seen
+            FROM amz_product_categories
+            WHERE site_id = ? AND asin = ? AND is_direct = 1
+            ORDER BY rank ASC
+            """,
+            (row["site_id"], asin),
+        ).fetchall()
+        categories = []
+        for item in category_rows:
+            path = _user_category_path(by_node, item["node_id"])
+            categories.append(
+                {
+                    "node_id": item["node_id"],
+                    "category_id": item["node_id"],
+                    "name": item["category_name"] or (path[-1] if path else ""),
+                    "path_names": path,
+                    "rank": item["rank"],
+                    "hit_count": 1,
+                    "last_seen": _iso(item["last_seen"]),
+                }
+            )
+        return {
+            "asin": row["asin"],
+            "title": row["title"] or "",
+            "brand": row["brand"] or "",
+            "image_url": row["image_url"] or "",
+            "product_url": row["product_url"] or f"https://www.amazon.com/dp/{asin}",
+            "category_name": row["category_name"] or (categories[0]["name"] if categories else ""),
+            "rank": row["rank"],
+            "price": row["price"],
+            "rating": row["rating"],
+            "reviews": row["reviews"],
+            "sales_30d": row["sales_30d"],
+            "stock": row["stock"],
+            "availability": row["availability"] or "",
+            "bsr_root": row["bsr_root"],
+            "bsr_root_name": row["bsr_root_name"] or "",
+            "bsr_sub": row["bsr_sub"],
+            "bsr_sub_name": row["bsr_sub_name"] or "",
+            "listed_days": row["listed_days"],
+            "first_seen": _iso(row["first_seen"]),
+            "last_seen": _iso(row["last_seen"]),
+            "categories": categories,
+            "source": "mp-user",
+        }
+
+
+def _detail_extra(asin: str) -> dict[str, Any]:
+    """读取 v2 商品详情表：A+、五点、描述、评论与队列状态。
+
+    V1 快照没有这些字段；推荐/自选库点击时用这里合并，避免前端看到详情页
+    只有榜单浅字段。
+    """
+    conn = _connect_user()
+    if conn is None:
+        return {}
+    with conn:
+        try:
+            row = conn.execute(
+                """
+                SELECT * FROM amz_product_details
+                WHERE asin = ?
+                ORDER BY fetched_at DESC, id DESC
+                LIMIT 1
+                """,
+                (asin,),
+            ).fetchone()
+        except sqlite3.OperationalError:
+            return {}
+    if row is None:
+        return {}
+
+    def load(value: Any, fallback: Any) -> Any:
+        try:
+            return json.loads(value) if value else fallback
+        except (TypeError, ValueError):
+            return fallback
+
+    return {
+        "asin": row["asin"],
+        "title": row["title"] or "",
+        "brand": row["brand"] or "",
+        "image_url": row["image_url"] or "",
+        "product_url": row["product_url"] or f"https://www.amazon.com/dp/{asin}",
+        "price": row["price"],
+        "list_price": row["list_price"],
+        "rating": row["rating"],
+        "reviews": row["reviews"],
+        "bsr_root": row["bsr_root"],
+        "bsr_root_name": row["bsr_root_name"] or "",
+        "bsr_sub": row["bsr_sub"],
+        "bsr_sub_name": row["bsr_sub_name"] or "",
+        "category_name": row["category_name"] or "",
+        "category_path": load(row["category_path_json"], []),
+        "bullets": load(row["bullets_json"], []),
+        "description": row["description"] or "",
+        "aplus_blocks": load(row["aplus_blocks_json"], []),
+        "reviews_list": load(row["reviews_json"], []),
+        "reviews_status": row["reviews_status"] or "",
+        "reviews_error": row["reviews_error"] or "",
+        "images": load(row["images_json"], []),
+        "attributes": load(row["attributes_json"], {}),
+        "detail_status": row["status"] or "",
+        "detail_fetched_at": _iso(row["fetched_at"]),
+        "detail_error": row["last_error"] or "",
+        "date_first_available": load(row["detail_json"], {}).get("date_first_available", "") if row["detail_json"] else "",
+        "seller": load(row["detail_json"], {}).get("seller", "") if row["detail_json"] else "",
+        "variations": load(row["detail_json"], {}).get("variations", {}) if row["detail_json"] else {},
+        "variations_error": load(row["detail_json"], {}).get("variations_error", "") if row["detail_json"] else "",
+    }
+
+
+def _peer_stats(asin: str) -> dict[str, Any]:
+    """同类竞品数量：同一最深层类目节点下，本地已采集的 ASIN 数。
+
+    不额外发请求，只用已经采到的类目关系，所以是「本地样本」口径：
+    ``peer_count`` 是同节点 ASIN 数（不含自己），``peer_reviews_50`` 是其中
+    评论数 ≥50 的条数，用来判断这个细分类目里有多少成熟链接。
+    """
+    conn = _connect_user()
+    if conn is None:
+        return {}
+    with conn:
+        try:
+            node = conn.execute(
+                """
+                SELECT node_id, category_name, level
+                FROM amz_product_categories
+                WHERE asin = ?
+                ORDER BY level DESC, is_direct DESC
+                LIMIT 1
+                """,
+                (asin,),
+            ).fetchone()
+            if node is None or not node["node_id"]:
+                return {}
+            peer_count = conn.execute(
+                "SELECT COUNT(DISTINCT asin) FROM amz_product_categories WHERE node_id = ? AND asin <> ?",
+                (node["node_id"], asin),
+            ).fetchone()[0]
+            mature = conn.execute(
+                """
+                SELECT COUNT(DISTINCT c.asin)
+                FROM amz_product_categories c
+                JOIN amz_products p ON p.asin = c.asin AND p.site_id = c.site_id
+                WHERE c.node_id = ? AND c.asin <> ? AND p.reviews >= 50
+                """,
+                (node["node_id"], asin),
+            ).fetchone()[0]
+        except sqlite3.OperationalError:
+            return {}
+    return {
+        "peer_node_id": node["node_id"],
+        "peer_node_name": node["category_name"] or "",
+        "peer_count": int(peer_count or 0),
+        "peer_reviews_50": int(mature or 0),
+    }
+
+
+def _trend_points(rows: list[Any], limit: int) -> dict[str, Any]:
+    points = [
+        {
+            "captured_at": _iso(row["captured_at"]),
+            "price": row["price"],
+            "list_price": row.get("list_price"),
+            "prime_price": row.get("prime_price"),
+            "coupon_price": row.get("coupon_price"),
+            "coupon_text": row.get("coupon_text") or "",
+            "rank": row["rank"],
+            "bsr_root": row["bsr_root"],
+            "bsr_sub": row["bsr_sub"],
+            "rating": row["rating"],
+            "reviews": row["reviews"],
+        }
+        for row in rows[-limit:]
+    ]
+    prices = [p["price"] for p in points if p["price"] not in (None, 0)]
+    ranks = [p["rank"] for p in points if p["rank"] is not None]
+    first = points[0]["captured_at"] if points else None
+    last = points[-1]["captured_at"] if points else None
+    window_days = None
+    if first and last:
+        try:
+            window_days = max(1, (datetime.fromisoformat(last) - datetime.fromisoformat(first)).days + 1)
+        except ValueError:
+            window_days = None
+    return {
+        "points": points,
+        "observations": len(points),
+        "window_days": window_days,
+        "price_min": min(prices) if prices else None,
+        "price_max": max(prices) if prices else None,
+        "price_avg": round(sum(prices) / len(prices), 2) if prices else None,
+        "rank_best": min(ranks) if ranks else None,
+    }
+
+
+_PRICE_COLUMNS = ("list_price", "prime_price", "coupon_text", "coupon_price")
+
+
+def _price_column_sql(conn: Any, table: str) -> str:
+    """存在则取真列，不存在补 NULL，兼容未补列的老库。"""
+    try:
+        existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+    except Exception:
+        existing = set()
+    parts = []
+    for column in _PRICE_COLUMNS:
+        parts.append(column if column in existing else f"NULL AS {column}")
+    return ", ".join(parts)
+
+
+def _trend(asin: str, limit: int, range_days: int = 0) -> dict[str, Any]:
+    """合并 V1 快照与 v2 详情快照，按天数区间取数并按天聚合。
+
+    :param range_days: 0 表示全部；否则只取最近 N 天
+    """
+    rows: list[dict[str, Any]] = []
+    since = (datetime.now() - timedelta(days=range_days)).isoformat(sep=" ") if range_days else None
+    if _DB_PATH.exists():
+        with _connect() as conn:
+            extra = _price_column_sql(conn, "snapshots")
+            sql = f"""
+                    SELECT captured_at, price, rank, bsr_root, bsr_sub, rating, reviews, {extra}
+                    FROM snapshots
+                    WHERE asin = ?
+                    """
+            params: list[Any] = [asin]
+            if since:
+                sql += " AND captured_at >= ? "
+                params.append(since)
+            sql += " ORDER BY captured_at DESC LIMIT ? "
+            params.append(max(limit, 500))
+            rows.extend(dict(row) for row in conn.execute(sql, tuple(params)).fetchall())
+    conn = _connect_user()
+    if conn is not None:
+        with conn:
+            try:
+                extra = _price_column_sql(conn, "amz_snapshots")
+                sql = f"""
+                        SELECT captured_at, price, rank, bsr_root, bsr_sub, rating, reviews, {extra}
+                        FROM amz_snapshots
+                        WHERE asin = ?
+                        """
+                params = [asin]
+                if since:
+                    sql += " AND captured_at >= ? "
+                    params.append(since)
+                sql += " ORDER BY captured_at DESC LIMIT ? "
+                params.append(max(limit, 500))
+                rows.extend(dict(row) for row in conn.execute(sql, tuple(params)).fetchall())
+            except sqlite3.OperationalError:
+                pass
+    if not rows:
+        return _trend_points([], limit)
+    rows.sort(key=lambda row: str(row.get("captured_at") or ""))
+    # 按天聚合：同一天只保留最后一条，避免一天多次采集把曲线切成锯齿。
+    by_day: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        day = str(row.get("captured_at") or "")[:10]
+        if not day:
+            continue
+        prev = by_day.get(day)
+        if prev is None:
+            by_day[day] = row
+            continue
+        merged = dict(prev)
+        for field in ("price", "rank", "bsr_root", "bsr_sub"):
+            if merged.get(field) in (None, 0) and row.get(field) not in (None, 0):
+                merged[field] = row[field]
+        if row.get("rating") is not None:
+            merged["rating"] = row["rating"]
+        if row.get("reviews") is not None:
+            merged["reviews"] = row["reviews"]
+        merged["captured_at"] = row.get("captured_at")
+        by_day[day] = merged
+    rows = [by_day[key] for key in sorted(by_day)]
+    # 同一天同一来源可能重复；按时间和价格/指标组合去重，保留最新一条。
+    deduped: list[dict[str, Any]] = []
+    seen: set[tuple[str, Any, Any, Any, Any]] = set()
+    for row in rows:
+        key = (
+            str(row.get("captured_at") or "")[:19],
+            row.get("price"),
+            row.get("rank"),
+            row.get("bsr_root"),
+            row.get("bsr_sub"),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(row)
+    return _trend_points(deduped, limit)
+
+
+def _query_products(
+    conn: sqlite3.Connection,
+    where: str = "",
+    order_by: str = "p.reviews DESC",
+    limit: int = 20,
+    offset: int = 0,
+    category: Optional[str] = None,
+) -> list[dict[str, Any]]:
+    """按可选大类筛选商品；同一 ASIN 可能在多个子类目出现，这里去重。"""
+    clauses = ["p.image_url IS NOT NULL", "p.image_url <> ''", "p.title IS NOT NULL"]
+    if where:
+        clauses.append(where)
+    join = ""
+    if category:
+        join = (
+            "JOIN product_categories pc ON pc.asin = p.asin "
+            "AND pc.level = 0 AND pc.category_name = ?"
+        )
+    sql = f"""
+        SELECT {_PRODUCT_FIELDS}
+        FROM products p
+        {join}
+        WHERE {' AND '.join(clauses)}
+        GROUP BY p.asin
+        ORDER BY {order_by}
+        LIMIT ? OFFSET ?
+    """
+    params: list[Any] = []
+    if category:
+        params.append(category)
+    params.extend([limit, offset])
+    return [_row_to_product(row) for row in conn.execute(sql, params)]
+
+
+@router.get("/home", summary="Amazon 首页推荐分区")
+def home(
+    _: TokenPayload = Depends(verify_token),
+    limit: int = Query(default=10, ge=1, le=30),
+) -> Any:
+    """按热销、高分、性价比和上新四个维度返回商品推荐。"""
+    with _connect() as conn:
+        sections = [
+            {
+                "key": "bestsellers",
+                "title": "热销推荐",
+                "subtitle": "按评价数量排序的真实采集商品",
+                "products": _query_products(conn, "p.reviews > 0", "p.reviews DESC", limit),
+            },
+            {
+                "key": "top-rated",
+                "title": "高分好物",
+                "subtitle": "评分 4.3 星以上，优先展示高评价商品",
+                "products": _query_products(
+                    conn, "p.rating >= 4.3 AND p.reviews > 0", "p.rating DESC, p.reviews DESC", limit
+                ),
+            },
+            {
+                "key": "value",
+                "title": "高性价比",
+                "subtitle": "20 美元以下的高分商品",
+                "products": _query_products(
+                    conn,
+                    "p.price > 0 AND p.price <= 20 AND p.rating >= 4.0",
+                    "p.rating DESC, p.reviews DESC",
+                    limit,
+                ),
+            },
+            {
+                "key": "new",
+                "title": "潜力新品",
+                "subtitle": "上架时间较短、评价正在增长的商品",
+                "products": _query_products(
+                    conn,
+                    "p.listed_days IS NOT NULL AND p.listed_days <= 365 AND p.reviews > 0",
+                    "p.listed_days ASC, p.rating DESC",
+                    limit,
+                ),
+            },
+        ]
+        total = conn.execute(
+            "SELECT COUNT(DISTINCT asin) FROM products WHERE image_url IS NOT NULL AND image_url <> ''"
+        ).fetchone()[0]
+    return {"sections": sections, "source": "local-amz-catalog", "total": total}
+
+
+@router.get("/recommend/board", summary="Amazon 榜单推荐（Best Sellers / New Releases）")
+async def recommend_board(
+    board: Literal["bestsellers", "new-releases"] = Query(default="bestsellers"),
+    site_id: Optional[int] = Query(default=None),
+    limit: int = Query(default=10, ge=1, le=30),
+    _: TokenPayload = Depends(verify_token),
+) -> Any:
+    """直接读取亚马逊美国站榜单页，按榜单返回前 N 个商品。"""
+    try:
+        return await fetch_board(board, site_id, limit)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    except Exception as error:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"榜单抓取失败：{error}") from error
+
+
+@router.get("/discover/sources", summary="Amazon 探索大类")
+def discover_sources(_: TokenPayload = Depends(verify_token)) -> Any:
+    """返回采集快照中的 Amazon 一级大类及商品数量。"""
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT pc.category_name AS name, COUNT(DISTINCT pc.asin) AS count
+            FROM product_categories pc
+            JOIN products p ON p.asin = pc.asin
+            WHERE pc.level = 0 AND p.image_url IS NOT NULL AND p.image_url <> ''
+            GROUP BY pc.category_name
+            ORDER BY count DESC, name ASC
+            """
+        ).fetchall()
+    return [{"name": row["name"], "count": row["count"]} for row in rows]
+
+
+@router.get("/products/{asin}", summary="Amazon 单品详情")
+def product_detail(
+    asin: str,
+    _: TokenPayload = Depends(verify_token),
+) -> Any:
+    """单品详情：先用 V1 完整快照，再用 MP 主库兜底。"""
+    keyword = asin.strip().upper()
+    detail = _detail_from_catalog(keyword) or _detail_from_user(keyword)
+    extra = _detail_extra(keyword)
+    if detail is None and extra:
+        # 商品刚加入商品库、榜单还没收录时，详情可能已由队列抓完；先返回可用详情。
+        detail = {
+            "asin": keyword,
+            "rank": None,
+            "sales_30d": None,
+            "stock": None,
+            "availability": "",
+            "listed_days": None,
+            "first_seen": None,
+            "last_seen": extra.get("detail_fetched_at"),
+            "categories": [],
+            "source": "v2-detail",
+        }
+    if detail is None:
+        raise HTTPException(status_code=404, detail=f"本地库中未找到 ASIN {keyword}")
+    if extra:
+        for key in (
+            "title",
+            "brand",
+            "image_url",
+            "product_url",
+            "price",
+            "list_price",
+            "rating",
+            "reviews",
+            "bsr_root",
+            "bsr_root_name",
+            "bsr_sub",
+            "bsr_sub_name",
+            "category_name",
+            "category_path",
+            "bullets",
+            "description",
+            "aplus_blocks",
+            "reviews_list",
+            "reviews_status",
+            "reviews_error",
+            "images",
+            "attributes",
+            "detail_status",
+            "detail_fetched_at",
+            "detail_error",
+            "date_first_available",
+            "seller",
+            "variations",
+        ):
+            value = extra.get(key)
+            if value not in (None, "", [], {}):
+                detail[key] = value
+    detail.update(_peer_stats(keyword))
+    return detail
+
+
+@router.post("/products/{asin}/detail", summary="重新排队商品完整详情")
+async def product_detail_refresh(
+    asin: str,
+    site_id: int = Query(default=1, ge=1),
+    _: TokenPayload = Depends(verify_token),
+) -> Any:
+    """手动触发一次详情页采集队列，用于失败重试或立即刷新。"""
+    keyword = asin.strip().upper()
+    if len(keyword) != 10:
+        raise HTTPException(status_code=422, detail="ASIN 必须是 10 位")
+    await queue_library_asin(site_id, keyword, source="manual", force=True)
+    return {"success": True, "asin": keyword, "queued": True, "message": "已进入详情采集队列"}
+
+
+@router.get("/products/{asin}/trend", summary="Amazon 单品历史走势")
+def product_trend(
+    asin: str,
+    limit: int = Query(default=200, ge=2, le=500),
+    range_days: int = Query(default=0, ge=0, le=1095, description="0=全部，否则最近 N 天"),
+    _: TokenPayload = Depends(verify_token),
+) -> Any:
+    """价格、榜单排名、大类/子类 BSR 的快照序列（按天聚合，供双轴走势图）。"""
+    return _trend(asin.strip().upper(), limit, range_days)
+
+
+@router.get("/products/{asin}/revisions", summary="Amazon 单品内容变更记录")
+def product_revisions(
+    asin: str,
+    limit: int = Query(default=50, ge=1, le=200),
+    _: TokenPayload = Depends(verify_token),
+) -> Any:
+    """标题 / 亮点 / 五点被卖家改动的时间点与前后内容。"""
+    conn = _connect_user()
+    items: list[dict[str, Any]] = []
+    if conn is not None:
+        with conn:
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT captured_at, changes_json
+                    FROM amz_product_revisions
+                    WHERE asin = ?
+                    ORDER BY captured_at DESC
+                    LIMIT ?
+                    """,
+                    (asin.strip().upper(), limit),
+                ).fetchall()
+            except sqlite3.OperationalError:
+                rows = []
+        for row in rows:
+            try:
+                changes = json.loads(row["changes_json"] or "[]")
+            except ValueError:
+                changes = []
+            items.append(
+                {
+                    "captured_at": _iso(row["captured_at"]),
+                    "changes": changes,
+                }
+            )
+    return {"asin": asin.strip().upper(), "items": items, "total": len(items)}
+
+
+@router.get("/image", summary="Amazon 商品图片代理", response_model=None, response_class=Response)
+async def amazon_image(url: str) -> Response:
+    """代理 Amazon CDN 商品图，避免浏览器直连 CDN 触发防盗链或限流。"""
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    allowed_host = (
+        host == "m.media-amazon.com"
+        or host == "images.amazon.com"
+        or host.endswith(".media-amazon.com")
+        or host.endswith(".ssl-images-amazon.com")
+    )
+    if parsed.scheme not in {"http", "https"} or not allowed_host:
+        raise HTTPException(status_code=400, detail="仅允许 Amazon 商品图片地址")
+
+    cached = _IMAGE_CACHE.get(url)
+    if cached is not None:
+        _IMAGE_CACHE.move_to_end(url)
+        return Response(
+            content=cached[0],
+            media_type=cached[1],
+            headers={"Cache-Control": "public, max-age=86400", "X-Image-Cache": "hit"},
+        )
+
+    try:
+        async with httpx.AsyncClient(follow_redirects=True, timeout=20) as client:
+            upstream = await client.get(
+                url,
+                headers={
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36",
+                    "Accept": "image/avif,image/webp,image/*,*/*;q=0.8",
+                },
+            )
+    except httpx.HTTPError as error:
+        raise HTTPException(status_code=502, detail=f"图片获取失败：{error}") from error
+
+    content_type = upstream.headers.get("content-type", "image/jpeg")
+    if upstream.status_code != 200 or not content_type.startswith("image/"):
+        raise HTTPException(status_code=502, detail="Amazon 图片不可用")
+    if len(upstream.content) > 8 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="图片过大")
+
+    media_type = content_type.split(";")[0]
+    # 榜单页一次要拉十几张图，进程内缓存避免每次都回源 CDN
+    _IMAGE_CACHE[url] = (upstream.content, media_type)
+    while len(_IMAGE_CACHE) > _IMAGE_CACHE_MAX:
+        _IMAGE_CACHE.popitem(last=False)
+
+    return Response(
+        content=upstream.content,
+        media_type=media_type,
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+@router.get("/discover", summary="Amazon 大类商品列表")
+def discover(
+    _: TokenPayload = Depends(verify_token),
+    category: str = Query(default="Electronics", description="Amazon 一级大类名称"),
+    page: int = Query(default=1, ge=1),
+    count: int = Query(default=30, ge=1, le=100),
+    sort: Literal["reviews", "rating", "price_asc", "price_desc", "newest"] = "reviews",
+) -> Any:
+    """按大类分页返回商品，供探索页无限滚动使用。"""
+    order_by = {
+        "reviews": "p.reviews DESC",
+        "rating": "p.rating DESC, p.reviews DESC",
+        "price_asc": "p.price ASC, p.reviews DESC",
+        "price_desc": "p.price DESC, p.reviews DESC",
+        "newest": "p.listed_days ASC, p.reviews DESC",
+    }[sort]
+    offset = (page - 1) * count
+    with _connect() as conn:
+        products = _query_products(conn, limit=count, offset=offset, order_by=order_by, category=category)
+        total = conn.execute(
+            """
+            SELECT COUNT(DISTINCT p.asin)
+            FROM products p
+            JOIN product_categories pc ON pc.asin = p.asin
+            WHERE pc.level = 0 AND pc.category_name = ?
+              AND p.image_url IS NOT NULL AND p.image_url <> ''
+            """,
+            (category,),
+        ).fetchone()[0]
+    return {"category": category, "page": page, "count": count, "total": total, "items": products}
