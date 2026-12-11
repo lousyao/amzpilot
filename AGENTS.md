@@ -35,12 +35,12 @@ Release 需要三个资产（外壳按 `releases/latest` 解析，三个都必�
 AmzPilot.exe
 runtime\python\   便携 Python（python-build-standalone 3.14）
 runtime\backend\  后端 + frontend\ + VERSION
-（浏览器内核不打包，由后端 cloakbrowser 按需下载到 data\cloakbrowser）
+web\              nginx 的前端 root（启动时按后端版本从 runtime\backend\frontend 重铺）
 data\             用户配置/数据库/browser-profile（升级不覆盖）
 logs\             面板日志 panel.log（>5MB 滚动为 .log.1）
 ```
 
-前端与 API 同在 **3555**（后端 `app/amz_frontend.py` 托管 `dist` 并做 SPA 回退）。
+前端由 **nginx** 托管在 **3555**（MP 架构），`/api` 反代到后端 **3001**；`AMZ_SERVE_FRONTEND=1` 才回到后端单端口托管（离线兜底）。
 `service-worker.js` / `sw.js` 缺失时必须返回真 404，绝不能让 `index.html` 冒充脚本体。
 
 ## 本地开发
@@ -52,4 +52,5 @@ pwsh -File scripts\start-local.ps1 -Restart
 - 前端：http://127.0.0.1:3555 （node `backend/public/server.js` 托管 `frontend/dist`）
 - 后端：http://127.0.0.1:3556 （`python -m app.main`）
 - 登录：`admin` / `AmzPilot123!`；重启后端后旧 token 失效，需重新登录
+
 

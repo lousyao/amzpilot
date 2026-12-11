@@ -126,7 +126,7 @@ namespace AmzPilot.Services
                 }
             }
         }
-        /// <summary>把后端包里的前端 dist 同步到 nginx 的 root 目录（内容变了才整体重铺）。</summary>
+        /// <summary>把后端包里的前端 dist 同步到 nginx 的 root 目录（按后端版本戳判断，发布即重铺）。</summary>
         private static void EnsureWeb(Action<string> log)
         {
             string srcIndex = Path.Combine(AppConfig.FRONTEND_DIR, "index.html");
@@ -136,15 +136,19 @@ namespace AmzPilot.Services
                 return;
             }
             string dstIndex = Path.Combine(AppConfig.WEB_DIR, "index.html");
+            string stamp = Path.Combine(AppConfig.WEB_DIR, ".version");
+            string want = AppConfig.APP_VERSION;
             try
             {
-                if (File.Exists(dstIndex) && SameFile(srcIndex, dstIndex))
+                // 用后端版本号做戳：只比 index.html 大小会漏掉"同大小不同内容"的图标类更新
+                if (File.Exists(dstIndex) && File.Exists(stamp) && File.ReadAllText(stamp).Trim() == want)
                 {
                     return;
                 }
-                log.Info("同步前端静态文件 → " + AppConfig.WEB_DIR);
+                log.Info("同步前端静态文件 → " + AppConfig.WEB_DIR + "（v" + want + "）");
                 if (Directory.Exists(AppConfig.WEB_DIR)) Directory.Delete(AppConfig.WEB_DIR, true);
                 CopyDirectory(AppConfig.FRONTEND_DIR, AppConfig.WEB_DIR);
+                File.WriteAllText(stamp, want);
                 log.Info("前端静态文件已同步");
             }
             catch (Exception ex)
@@ -220,8 +224,37 @@ namespace AmzPilot.Services
                 log.Warn("查询资产地址失败: " + ex.Message);
             }
             log.Warn("Release 列表中未找到 " + asset + "，回退最新版直链");
+            // 依赖包 189 MB，不可能每次发版都重传：最新 release 里没有它时，
+            // 直接落到最近一次带依赖包的 tag（API 限流时也能下载成功）。
+            if (string.Equals(asset, AppConfig.DepsAsset, StringComparison.OrdinalIgnoreCase))
+            {
+                string tag = ReadDepsTag();
+                if (!string.IsNullOrEmpty(tag) && !string.Equals(tag, "latest", StringComparison.OrdinalIgnoreCase))
+                {
+                    log.Info("依赖包按 DEPS_TAG=" + tag + " 直链下载");
+                    return AssetUrl(asset, tag);
+                }
+            }
             return AssetUrl(asset);
         }
+
+        /// <summary>后端包内记录的依赖包发布标签（DEPS_TAG），没有则用内置常量。</summary>
+        private static string ReadDepsTag()
+        {
+            try
+            {
+                string file = Path.Combine(AppConfig.BACKEND_DIR, "DEPS_TAG");
+                if (File.Exists(file))
+                {
+                    string text = File.ReadAllText(file).Trim();
+                    if (text.Length > 0) return text;
+                }
+            }
+            catch { }
+            return DefaultDepsTag;
+        }
+
+        private const string DefaultDepsTag = "v2.0.4";
 
         /// <summary>便携版 Python（python-build-standalone，解压即用）。</summary>
         private static void EnsurePythonAmz(Action<string> log)
