@@ -64,12 +64,13 @@ namespace AmzPilot
             switch (cmd)
             {
                 case "start":
+                case "serve":
                 case "stop":
                 case "update":
                     RunCommand(cmd);
                     break;
                 default:
-                    Console.WriteLine("用法: AmzPilot.exe -c start|stop|update");
+                    Console.WriteLine("用法: AmzPilot.exe -c start|serve|stop|update");
                     break;
             }
         }
@@ -88,11 +89,24 @@ namespace AmzPilot
                             if (py != null && entry != null)
                             {
                                 Runtime.StartBackend(py, entry);
-                                Runtime.StartFrontend(entry);
-                                Console.WriteLine("服务已启动");
+                                Console.WriteLine("服务已启动：" + Runtime.SiteUrl);
+                                // serve：前台常驻（脚本/无界面场景），Ctrl+C 退出；
+                                // start：只负责拉起，退出后由面板继续托管前端服务。
+                                if (cmd == "serve")
+                                {
+                                    Console.WriteLine("前台常驻中，按 Ctrl+C 退出");
+                                    using (var wait = new System.Threading.ManualResetEvent(false))
+                                    {
+                                        Console.CancelKeyPress += (s, e) => { e.Cancel = true; wait.Set(); };
+                                        wait.WaitOne();
+                                    }
+                                    Runtime.StopBackend();
+                                }
                             }
                             else
                             {
+                                if (py == null) Console.WriteLine(@"缺少便携版 Python：runtime\python\python.exe");
+                                if (entry == null) Console.WriteLine(@"缺少后端程序包：runtime\backend\amzpilot_backend.py");
                                 Console.WriteLine("运行环境未就绪");
                             }
                             break;
@@ -437,11 +451,12 @@ namespace AmzPilot
                     var entry = Runtime.FindBackendEntry();
                     if (py == null || entry == null)
                     {
-                        AppendLog("[面板] 运行环境未就绪，无法启动");
+                        if (py == null) AppendLog(@"[面板] 缺少便携版 Python：runtime\python\python.exe");
+                        if (entry == null) AppendLog(@"[面板] 缺少后端程序包：runtime\backend\amzpilot_backend.py");
+                        AppendLog("[面板] 运行环境未就绪，无法启动（可点「检查更新」或删除 runtime 目录重试）");
                         return;
                     }
                     Runtime.StartBackend(py, entry);
-                    Runtime.StartFrontend(entry);
                     AppendLog("[面板] 服务已启动（后台运行，无命令行窗口）");
                 }
                 catch (Exception ex)

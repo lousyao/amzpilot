@@ -32,7 +32,7 @@ namespace AmzPilot
         // 只有 DEPS_VERSION 变了才重新下载，日常更新只拉后端代码包。
         public const string DepsAsset = "AmzPilot-deps.zip";
         public const string BrowserAsset = "browsers.zip";
-        public const int ApiPort = 3556;
+        public const int ApiPort = 3555;
         public const int ProxyPort = 3555;
 
         /// <summary>
@@ -76,7 +76,7 @@ namespace AmzPilot
             {
                 try
                 {
-                    var marker = Path.Combine(PythonDir, ".amz_deps_version");
+                    var marker = Path.Combine(PythonHome(), ".amz_deps_version");
                     if (File.Exists(marker)) return File.ReadAllText(marker).Trim();
                 }
                 catch { }
@@ -142,6 +142,13 @@ namespace AmzPilot
             if (File.Exists(direct)) return direct;
             return Directory.EnumerateFiles(PythonDir, "python.exe", SearchOption.AllDirectories)
                 .FirstOrDefault();
+        }
+
+        /// <summary>python.exe 所在目录（依赖包要合并到这里的 Lib/site-packages）。</summary>
+        public static string PythonHome()
+        {
+            var exe = FindPython();
+            return exe == null ? PythonDir : Path.GetDirectoryName(exe);
         }
 
         public static string FindBackendEntry()
@@ -307,17 +314,34 @@ namespace AmzPilot
                         DepsAsset, depsZip, version,
                         progress == null ? null : (Action<long, long>)((d, t) => progress("deps", d, t)));
                     steps.Add("解压运行依赖包…");
-                    Downloader.ExtractZip(depsZip, PythonDir, false);
+                    // 🔴 不能直接解压到 PythonDir：Downloader.ExtractZip 会先清空目标目录，
+                    //    那样刚解压好的便携版 Python 会被整个删掉（首启“缺少 python.exe”的根因）。
+                    //    先解到临时目录，再把 Lib 合并进 PythonDir。
+                    // 依赖必须合并进「python.exe 所在目录」的 Lib/site-packages，
+                    // 否则便携版 Python 找不到这些包。
+                    var pyHome = PythonHome();
+                    var depsTmp = Path.Combine(RuntimeDir, ".deps_tmp");
+                    if (Directory.Exists(depsTmp)) Directory.Delete(depsTmp, true);
+                    Downloader.ExtractZip(depsZip, depsTmp, false);
+                    MergeInto(depsTmp, pyHome);
+                    try { Directory.Delete(depsTmp, true); } catch { }
                     SafeDelete(depsZip);
                     if (wantDeps != null)
                     {
-                        try { File.WriteAllText(Path.Combine(PythonDir, ".amz_deps_version"), wantDeps); } catch { }
+                        try { File.WriteAllText(Path.Combine(pyHome, ".amz_deps_version"), wantDeps); } catch { }
                     }
                     steps.Add("运行依赖包就绪");
                 }
 
-                // 3) 浏览器内核（失败不阻塞，可用系统 Chrome）
-                if (full || FindBrowser() == null)
+                // 3) 浏览器内核（可选）
+                //    v2 的采集走 CDP 连接用户本机 Chrome，发行版默认不提供 Chromium 包；
+                //    只有用户明确要「独立浏览器内核」时才下载，避免每次首启都去撞 404。
+                bool wantBrowser = IsTrue(ConfigHelper.GetString("download_browser", "0"));
+                if (!wantBrowser)
+                {
+                    steps.Add("浏览器内核：跳过（使用系统 Chrome）");
+                }
+                else if (full || FindBrowser() == null)
                 {
                     steps.Add("下载浏览器内核…");
                     var brZip = Path.Combine(RuntimeDir, BrowserAsset);
@@ -334,7 +358,10 @@ namespace AmzPilot
                     }
                     catch (Exception ex)
                     {
-                        steps.Add($"浏览器内核下载失败（可改用系统 Chrome）：{ex.Message}");
+                        bool notFound = ex.Message != null && ex.Message.Contains("404");
+                        steps.Add(notFound
+                            ? "发行版未提供浏览器内核包（XmlHttp 404），改用系统 Chrome"
+                            : $"浏览器内核下载失败（可改用系统 Chrome）：{ex.Message}");
                     }
                 }
             }
@@ -343,6 +370,14 @@ namespace AmzPilot
                 steps.Add("环境准备失败：" + ex.Message);
             }
             return steps;
+        }
+
+        /// <summary>配置里的布尔值，兼容 1/0、true/false、yes/no。</summary>
+        private static bool IsTrue(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return false;
+            var v = raw.Trim().ToLowerInvariant();
+            return v == "1" || v == "true" || v == "yes" || v == "on";
         }
 
         /// <summary>只更新后端程序包（调用前必须先停止服务，否则文件被占用）。</summary>
@@ -373,9 +408,13 @@ namespace AmzPilot
                     steps.Add("依赖版本变化，下载运行依赖包…");
                     var depsZip = Path.Combine(RuntimeDir, DepsAsset);
                     DownloadAsset(DepsAsset, depsZip, version, null);
-                    Downloader.ExtractZip(depsZip, PythonDir, false);
+                    var depsTmp = Path.Combine(RuntimeDir, ".deps_tmp");
+                    if (Directory.Exists(depsTmp)) Directory.Delete(depsTmp, true);
+                    Downloader.ExtractZip(depsZip, depsTmp, false);
+                    MergeInto(depsTmp, PythonHome());
+                    try { Directory.Delete(depsTmp, true); } catch { }
                     SafeDelete(depsZip);
-                    try { File.WriteAllText(Path.Combine(PythonDir, ".amz_deps_version"), want); } catch { }
+                    try { File.WriteAllText(Path.Combine(PythonHome(), ".amz_deps_version"), want); } catch { }
                 }
                 steps.Add(FindBackendEntry() != null ? "后端程序包就绪" : "后端程序包解压失败");
             }
@@ -447,6 +486,32 @@ namespace AmzPilot
             }
         }
 
+        /// <summary>把 sourceDir 的内容合并进 targetDir（同盘优先移动，避免几百 MB 复制）。</summary>
+        private static void MergeInto(string sourceDir, string targetDir)
+        {
+            Directory.CreateDirectory(targetDir);
+            foreach (var dir in Directory.GetDirectories(sourceDir, "*", SearchOption.AllDirectories))
+            {
+                Directory.CreateDirectory(dir.Replace(sourceDir, targetDir));
+            }
+            foreach (var file in Directory.GetFiles(sourceDir, "*", SearchOption.AllDirectories))
+            {
+                var rel = file.Substring(sourceDir.Length).TrimStart(Path.DirectorySeparatorChar);
+                var dest = Path.Combine(targetDir, rel);
+                var parent = Path.GetDirectoryName(dest);
+                if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+                try
+                {
+                    if (File.Exists(dest)) File.Delete(dest);
+                    File.Move(file, dest);
+                }
+                catch
+                {
+                    try { File.Copy(file, dest, true); } catch { }
+                }
+            }
+        }
+
         private static void SafeDelete(string path)
         {
             try { if (File.Exists(path)) File.Delete(path); } catch { }
@@ -480,17 +545,10 @@ namespace AmzPilot
             Process.Start(psi);
         }
 
-        /// <summary>启动前端服务（静态文件 + /api 反代），单端口 3555。</summary>
-        public static void StartFrontend(string entry)
-        {
-            var dist = Path.Combine(Path.GetDirectoryName(entry) ?? BaseDir, "frontend");
-            FrontendServer.Start(dist, ProxyPort, ApiPort);
-        }
 
         /// <summary>优雅停止后端：走服务自己的关闭接口。</summary>
         public static bool StopBackend()
         {
-            FrontendServer.Stop();
             try
             {
                 using (var client = new HttpClient { Timeout = TimeSpan.FromSeconds(10) })

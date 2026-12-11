@@ -49,7 +49,11 @@ SKIP_DIR_NAMES = {
     "tests", "docs", "docker", ".github", ".runtime", "data", "logs",
     "frontend-dist", "moviepilot.egg-info",
 }
+# 注意：.pyd 是 MP 里用 mypyc 编译的模块（如 app/application/site/sites.*.pyd），
+# 源码里没有对应 .py，漏掉它后端会直接 ModuleNotFoundError，所以不能过滤。
 SKIP_SUFFIX = {".pyc", ".pyo", ".db", ".db-wal", ".db-shm", ".log", ".sqlite", ".sqlite3"}
+# 用户数据类文件（站点自定义列表等）不进包，运行时自己生成
+SKIP_NAMES = {"user.sites.v3.bin"}
 
 
 def app_version() -> str:
@@ -71,6 +75,8 @@ def deps_version() -> str:
 
 
 def _skip(path: Path) -> bool:
+    if path.name in SKIP_NAMES:
+        return True
     if any(part in SKIP_DIR_NAMES for part in path.parts):
         return True
     if path.suffix.lower() in SKIP_SUFFIX:

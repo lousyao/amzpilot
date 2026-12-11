@@ -26,3 +26,7 @@ def init_routers(app: FastAPI, api_prefix: str = "/api/v1") -> None:
     app.include_router(arr_router, prefix="/api/v3")
     # CookieCloud路由
     app.include_router(cookie_router, prefix="/cookiecloud")
+    # 前端静态资源（发行版单端口模式）：必须放在所有 API 路由之后，
+    # 否则根路径的通配路由会把 /api/* 抢先吃掉。
+    from app.amz_frontend import install_frontend
+    install_frontend(app)
