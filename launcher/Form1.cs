@@ -1110,11 +1110,25 @@ namespace AmzPilot
                             statusPanel.SetItems(status);
                         }
                         bool running = status.Count > 0 && status[0].Ok;
+                        bool pythonOk = false, nginxOk = false;
+                        foreach (StatusItem item in status)
+                        {
+                            if (item.Label.IndexOf("Python", StringComparison.OrdinalIgnoreCase) >= 0) pythonOk = item.Ok;
+                            if (item.Label.IndexOf("Nginx", StringComparison.OrdinalIgnoreCase) >= 0) nginxOk = item.Ok;
+                        }
                         if (lastRunning != running)
                         {
                             lastRunning = running;
-                            if (running) Log("服务状态：后端运行中（v" + AppConfig.APP_VERSION + "，端口 " + AppSettings.Current.BackendPort + "）");
-                            else Log("服务状态：后端已停止");
+                            if (running)
+                            {
+                                Log("服务状态：Nginx " + (nginxOk ? "运行中" : "已停止") + " / Python " + (pythonOk ? "运行中" : "已停止") +
+                                    "（v" + AppConfig.APP_VERSION + "，站点端口 " + AppSettings.Current.NginxPort +
+                                    "，后端端口 " + AppSettings.Current.BackendPort + "）");
+                            }
+                            else
+                            {
+                                Log("服务状态：服务已停止");
+                            }
                         }
                     }));
                 }

@@ -54,10 +54,33 @@ namespace AmzPilot.Services
         [DllImport("kernel32.dll")]
         private static extern bool GenerateConsoleCtrlEvent(uint dwCtrlEvent, uint dwProcessGroupId);
 
-        /// <summary>后端是否在运行：按命令行特征匹配本面板的后端进程。</summary>
+        /// <summary>服务是否在运行：nginx 读 PID 文件，python 按命令行特征匹配。</summary>
         public static bool IsRunning(string processName)
         {
+            if ("nginx".Equals(processName, StringComparison.OrdinalIgnoreCase))
+            {
+                int pid = ReadNginxPid();
+                return pid > 0;
+            }
             return GetBackendPythonPids().Count > 0;
+        }
+
+        /// <summary>读 nginx PID 文件（runtime\nginx\logs\nginx.pid），并确认该进程真的是 nginx。</summary>
+        private static int ReadNginxPid()
+        {
+            try
+            {
+                string pidFile = AppConfig.NGINX_PID_FILE;
+                if (!File.Exists(pidFile)) return 0;
+                string text = File.ReadAllText(pidFile).Trim();
+                int pid;
+                if (!int.TryParse(text, out pid) || pid <= 0) return 0;
+                using (Process p = Process.GetProcessById(pid))
+                {
+                    return "nginx".Equals(p.ProcessName, StringComparison.OrdinalIgnoreCase) ? pid : 0;
+                }
+            }
+            catch { return 0; }
         }
 
         /// <summary>
@@ -135,16 +158,21 @@ namespace AmzPilot.Services
             catch { return false; }
         }
 
-        /// <summary>面板"服务状态"显示项：AmzPilot 只有一个后端服务。</summary>
+        /// <summary>面板"服务状态"显示项：与 MP 一致，Nginx（前端）+ Python（后端）。</summary>
         public static List<StatusItem> GetStatus()
         {
+            bool nginxRunning = IsRunning("nginx");
             bool pythonRunning = IsRunning("python");
-            List<StatusItem> list = new List<StatusItem>(1);
-            list.Add(new StatusItem("后端", pythonRunning ? "运行中" : "已停止", pythonRunning));
+            List<StatusItem> list = new List<StatusItem>(2);
+            list.Add(new StatusItem("Nginx", nginxRunning ? "运行中" : "已停止", nginxRunning));
+            list.Add(new StatusItem("Python", (pythonRunning ? "运行中" : "已停止") + "（" + AppSettings.Current.BackendPort + "）", pythonRunning));
             return list;
         }
 
-        /// <summary>启动后端：先确保运行环境就绪（缺失的便携版 Python / 后端包自动下载）。</summary>
+        /// <summary>
+        /// 启动服务（MP 架构顺序）：先 nginx 托管前端，再起 Python 后端接 /api。
+        /// 启动前确保运行环境就绪（便携版 Python / Nginx / 后端包按需下载）。
+        /// </summary>
         public static void StartServices(Action<string> log)
         {
             log.Info("正在启动服务...");
@@ -155,9 +183,35 @@ namespace AmzPilot.Services
 
             EnvironmentSetup.EnsureEnvironment(log);
 
+            // 1) nginx：前端静态 + /api 反代
+            if (!IsRunning("nginx"))
+            {
+                string nginxExe = Path.Combine(AppConfig.NGINX_DIR, "nginx.exe");
+                string nginxConf = Path.Combine(AppConfig.NGINX_CONFIG_DIR, "nginx.conf");
+                if (!File.Exists(nginxExe))
+                {
+                    log.Error(@"缺少 Nginx：runtime\nginx\nginx.exe（可点「检查更新」重试下载）");
+                }
+                else if (!File.Exists(nginxConf))
+                {
+                    log.Error("缺少 nginx 配置：" + nginxConf);
+                }
+                else
+                {
+                    StartProcess(nginxExe, "-c \"" + nginxConf + "\"", AppConfig.NGINX_DIR, AppConfig.BuildEnvPath());
+                    Thread.Sleep(800);
+                    log.Info("Nginx 已启动（PID " + ReadNginxPid() + "），站点端口 " + AppSettings.Current.NginxPort);
+                }
+            }
+            else
+            {
+                log.Info("Nginx 已在运行（PID " + ReadNginxPid() + "）");
+            }
+
+            // 2) Python 后端：只提供 API，端口与 nginx upstream 对齐
             if (IsRunning("python"))
             {
-                log.Info("后端已在运行");
+                log.Info("Python 后端已在运行");
                 log.Info("所有服务启动完成");
                 return;
             }
@@ -177,13 +231,13 @@ namespace AmzPilot.Services
                 AppConfig.BuildEnvPath(), AppSettings.Current.BackendPort, true,
                 pid => { pythonPid = pid; RecordBackendPid(pid); });
 
-            log.Info("后端已启动: " + Path.GetFileName(entryFile) + " (PID " + pythonPid + ")，端口 " + AppSettings.Current.BackendPort);
+            log.Info("Python 后端已启动: " + Path.GetFileName(entryFile) + " (PID " + pythonPid + ")，端口 " + AppSettings.Current.BackendPort);
             log.Info("浏览器内核由后端 MP 浏览器栈按需下载与拉起（缓存 " + AppConfig.BROWSER_DIR + "）");
             Thread.Sleep(1000);
             log.Info("所有服务启动完成");
         }
 
-        /// <summary>停止后端：Ctrl+Break 优雅退出，超时后强制结束。useWmi 仅为兼容面板关机调用保留。</summary>
+        /// <summary>停止服务（与 MP 一致）：先停 Python 后端，再停 nginx。useWmi 仅为兼容面板关机调用保留。</summary>
         public static void StopServices(Action<string> log, bool useWmi = false)
         {
             log.Info("正在停止服务...");
@@ -197,6 +251,7 @@ namespace AmzPilot.Services
             if (pids.Count == 0)
             {
                 log.Info("未查询到后端进程");
+                StopNginx(log);
                 log.Info("所有服务已停止");
                 return;
             }
@@ -209,6 +264,7 @@ namespace AmzPilot.Services
             }
             catch (Exception)
             {
+                StopNginx(log);
                 log.Info("所有服务已停止");
                 return;
             }
@@ -269,7 +325,72 @@ namespace AmzPilot.Services
             }
 
             lock (BackendPidLock) { launchedBackendPid = 0; }
+
+            // 后端停了再停 nginx（前端静态先下线没有意义，反向顺序更稳）
+            StopNginx(log);
             log.Info("所有服务已停止");
+        }
+
+        /// <summary>
+        /// 停止 nginx：优先官方 -s quit 优雅退出；超时或 pid 残留时按 PID 强制结束。
+        /// （nginx 无数据库与状态需落盘，Kill 无副作用；Windows 下 -s quit 有时报 0xc0000142）
+        /// </summary>
+        private static void StopNginx(Action<string> log)
+        {
+            int pid = ReadNginxPid();
+            string nginxExe = Path.Combine(AppConfig.NGINX_DIR, "nginx.exe");
+            string nginxConf = Path.Combine(AppConfig.NGINX_CONFIG_DIR, "nginx.conf");
+
+            if (pid <= 0 && !File.Exists(nginxExe))
+            {
+                return; // 既没有运行实例，也没装 nginx
+            }
+
+            if (pid > 0 && File.Exists(nginxExe) && File.Exists(nginxConf))
+            {
+                try
+                {
+                    ProcessStartInfo psi = new ProcessStartInfo
+                    {
+                        FileName = nginxExe,
+                        Arguments = "-c \"" + nginxConf + "\" -s quit",
+                        WorkingDirectory = AppConfig.NGINX_DIR,
+                        UseShellExecute = false,
+                        CreateNoWindow = true
+                    };
+                    psi.EnvironmentVariables["PATH"] = AppConfig.BuildEnvPath();
+                    using (Process q = Process.Start(psi))
+                    {
+                        if (q != null) q.WaitForExit(5000);
+                    }
+                    for (int i = 0; i < 10; i++)
+                    {
+                        if (ReadNginxPid() <= 0) break;
+                        Thread.Sleep(300);
+                    }
+                    log.Info("Nginx 已退出（-s quit）");
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine("nginx -s quit 失败: " + ex.Message);
+                }
+            }
+
+            if (pid > 0 && ReadNginxPid() > 0)
+            {
+                try
+                {
+                    using (Process p = Process.GetProcessById(pid))
+                    {
+                        log.Warn("Nginx 未响应 quit，强制结束 (PID " + pid + ")");
+                        p.Kill();
+                        p.WaitForExit(3000);
+                    }
+                }
+                catch { }
+            }
+
+            try { if (File.Exists(AppConfig.NGINX_PID_FILE)) File.Delete(AppConfig.NGINX_PID_FILE); } catch { }
         }
 
         /// <summary>调用后端关闭接口（POST /api/v1/shutdown）；不可达时返回 false。</summary>
@@ -310,8 +431,9 @@ namespace AmzPilot.Services
             psi.EnvironmentVariables["PATH"] = envPath;
             if (port.HasValue)
             {
+                // MP 前后端分离：后端只监听 API 端口，前端由 nginx 在站点端口托管并反代 /api
                 psi.EnvironmentVariables["PORT"] = port.Value.ToString();
-                psi.EnvironmentVariables["NGINX_PORT"] = port.Value.ToString();
+                psi.EnvironmentVariables["NGINX_PORT"] = AppSettings.Current.NginxPort.ToString();
                 psi.EnvironmentVariables["PYTHONUTF8"] = "1";
                 psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
             }
@@ -319,7 +441,8 @@ namespace AmzPilot.Services
             // 固定放 exe 同级 data\，升级后端包不会清掉用户数据。
             Directory.CreateDirectory(AppConfig.CONFIG_DIR);
             psi.EnvironmentVariables["CONFIG_DIR"] = AppConfig.CONFIG_DIR;
-            psi.EnvironmentVariables["AMZ_FRONTEND_DIST"] = AppConfig.FRONTEND_DIR;
+            // 前端交给 nginx：后端不再自己托管 dist（恢复 MP 的前后端分离形态）
+            psi.EnvironmentVariables["AMZ_SERVE_FRONTEND"] = "0";
             psi.EnvironmentVariables["PYTHONPATH"] = AppConfig.BACKEND_DIR;
             Directory.CreateDirectory(AppConfig.BROWSER_DIR);
             psi.EnvironmentVariables["CLOAKBROWSER_CACHE_DIR"] = AppConfig.BROWSER_DIR;

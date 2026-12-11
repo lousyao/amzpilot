@@ -19,7 +19,10 @@ namespace AmzPilot.Services
         /// 嵌入资源名 → 相对 BASE_DIR 的目标路径（层级平层）
         private static readonly Tuple<string, string>[] BundledFiles =
         {
-            Tuple.Create("app.ico", "app.ico")
+            Tuple.Create("app.ico", "app.ico"),
+            // nginx 配置模板：与 MP 一样放面板配置目录，启动时同步到 runtime\nginx\conf
+            Tuple.Create("assets.nginx.conf", "config\\nginx.conf"),
+            Tuple.Create("assets.common.conf", "config\\common.conf")
         };
 
         /// 释放全部内置资源到 exe 同级目录（存在性检查：已存在跳过，缺失补齐）。

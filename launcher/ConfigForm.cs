@@ -184,7 +184,7 @@ namespace AmzPilot
             // Nginx 端口
             Label lblNginx = new Label
             {
-                Text = "站点端口",
+                Text = "站点端口（nginx，默认 3555）",
                 AutoSize = true,
                 ForeColor = labelGray,
                 Location = new Point(20, 100)
@@ -201,7 +201,7 @@ namespace AmzPilot
             // 后端端口
             Label lblBackend = new Label
             {
-                Text = "站点端口（默认 3555）",
+                Text = "后端端口（API，默认 3001）",
                 AutoSize = true,
                 ForeColor = labelGray,
                 Location = new Point(20, 140)
@@ -759,3 +759,4 @@ namespace AmzPilot
         }
     }
 }
+

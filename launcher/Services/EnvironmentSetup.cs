@@ -89,9 +89,92 @@ namespace AmzPilot.Services
 
             tarUnavailable = false;
             EnsureTar(log);
+            EnsureNginx(log);
             EnsurePythonAmz(log);
             EnsureBackend(log);
             EnsureDeps(log);
+            EnsureWeb(log);
+            SyncNginxConfigs(log);
+            RenderNginxConf(log);
+        }
+
+        /// <summary>
+        /// 把模板里的占位符落成实际值（站点端口 / 后端端口 / 前端根目录）后写入 nginx 实际加载的 conf；
+        /// 模板本身由 MP 的 SyncNginxConfigs 从 config\ 复制到 nginx\conf。
+        /// </summary>
+        private static void RenderNginxConf(Action<string> log)
+        {
+            string webRoot = AppConfig.WEB_DIR.Replace("\\", "/");
+            var utf8 = new System.Text.UTF8Encoding(false);
+            foreach (string name in new[] { "nginx.conf", "common.conf" })
+            {
+                string file = Path.Combine(AppConfig.NGINX_CONFIG_DIR, name);
+                if (!File.Exists(file)) continue;
+                try
+                {
+                    string text = File.ReadAllText(file, utf8);
+                    if (text.IndexOf("${", StringComparison.Ordinal) < 0) continue;
+                    text = text.Replace("${SITE_PORT}", AppSettings.Current.NginxPort.ToString())
+                               .Replace("${BACKEND_PORT}", AppSettings.Current.BackendPort.ToString())
+                               .Replace("${WEB_ROOT}", webRoot);
+                    File.WriteAllText(file, text, utf8);
+                    log.Info("已生成 " + name + "（站点 " + AppSettings.Current.NginxPort + " → 后端 " + AppSettings.Current.BackendPort + "）");
+                }
+                catch (Exception ex)
+                {
+                    log.Warn("生成 " + name + " 失败: " + ex.Message);
+                }
+            }
+        }
+        /// <summary>把后端包里的前端 dist 同步到 nginx 的 root 目录（内容变了才整体重铺）。</summary>
+        private static void EnsureWeb(Action<string> log)
+        {
+            string srcIndex = Path.Combine(AppConfig.FRONTEND_DIR, "index.html");
+            if (!File.Exists(srcIndex))
+            {
+                log.Warn("后端包内没有前端 dist（" + AppConfig.FRONTEND_DIR + "），nginx 将只有 API 可用");
+                return;
+            }
+            string dstIndex = Path.Combine(AppConfig.WEB_DIR, "index.html");
+            try
+            {
+                if (File.Exists(dstIndex) && SameFile(srcIndex, dstIndex))
+                {
+                    return;
+                }
+                log.Info("同步前端静态文件 → " + AppConfig.WEB_DIR);
+                if (Directory.Exists(AppConfig.WEB_DIR)) Directory.Delete(AppConfig.WEB_DIR, true);
+                CopyDirectory(AppConfig.FRONTEND_DIR, AppConfig.WEB_DIR);
+                log.Info("前端静态文件已同步");
+            }
+            catch (Exception ex)
+            {
+                log.Warn("同步前端静态文件失败: " + ex.Message);
+            }
+        }
+
+        private static bool SameFile(string a, string b)
+        {
+            try
+            {
+                var fa = new FileInfo(a);
+                var fb = new FileInfo(b);
+                return fa.Length == fb.Length;
+            }
+            catch { return false; }
+        }
+
+        private static void CopyDirectory(string source, string dest)
+        {
+            Directory.CreateDirectory(dest);
+            foreach (string dir in Directory.GetDirectories(source, "*", SearchOption.AllDirectories))
+            {
+                Directory.CreateDirectory(dir.Replace(source, dest));
+            }
+            foreach (string file in Directory.GetFiles(source, "*", SearchOption.AllDirectories))
+            {
+                File.Copy(file, file.Replace(source, dest), true);
+            }
         }
 
         /// <summary>下载地址：与本仓库 Release 资产一一对应。</summary>
@@ -718,7 +801,8 @@ namespace AmzPilot.Services
         {
             foreach (string name in new[] { "nginx.conf", "common.conf" })
             {
-                string src = Path.Combine(AppConfig.CONFIG_DIR, name);
+                // 模板在面板配置目录（config\），与后端数据目录（data\）分开
+                string src = Path.Combine(AppConfig.PANEL_CONFIG_DIR, name);
                 string dest = Path.Combine(AppConfig.NGINX_CONFIG_DIR, name);
                 if (!File.Exists(src))
                 {

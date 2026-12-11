@@ -10,8 +10,8 @@
     <TargetFramework>net48</TargetFramework>
     <RootNamespace>AmzPilot</RootNamespace>
     <AssemblyName>AmzPilot</AssemblyName>
-    <Version>2.2.0</Version>
-    <FileVersion>2.2.0.0</FileVersion>
+    <Version>2.3.0</Version>
+    <FileVersion>2.3.0.0</FileVersion>
     <LangVersion>latest</LangVersion>
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
@@ -32,6 +32,9 @@
 
   <ItemGroup>
     <EmbeddedResource Include="app.ico" />
+    <!-- 面板内置的 nginx 配置模板，首次运行释放到 config\，启动时再同步到 runtime\nginx\conf -->
+    <EmbeddedResource Include="assets\nginx.conf" LogicalName="AmzPilot.assets.nginx.conf" />
+    <EmbeddedResource Include="assets\common.conf" LogicalName="AmzPilot.assets.common.conf" />
   </ItemGroup>
 
   <ItemGroup>
@@ -40,3 +43,4 @@
   </ItemGroup>
 
 </Project>
+

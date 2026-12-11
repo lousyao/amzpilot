@@ -26,9 +26,11 @@
     <path d="M150 96h10"/>
   </g>
 
-  <!-- 上升箭头（选品增长 / 导航指向）-->
-  <path d="M56 128 L88 96 L108 116 L140 68" fill="none" stroke="url(#arrow)" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M118 68 H140 V90" fill="none" stroke="url(#arrow)" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- 上升折线（选品增长）-->
+  <path d="M56 128 L88 96 L108 116 L134 74" fill="none" stroke="url(#arrow)" stroke-width="11"
+        stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- 三角箭头 -->
+  <polygon points="150,58 116,62 146,92" fill="url(#arrow)"/>
 
   <!-- 亚马逊式微笑（底部弧线）-->
   <path d="M64 148 Q96 166 128 148" fill="none" stroke="#FF9900" stroke-width="4" stroke-linecap="round" stroke-opacity=".8"/>

@@ -17,8 +17,8 @@ namespace AmzPilot
 
         // 默认值
         public const int DefaultShutdownTimeoutSec = 30;
-        public const int DefaultNginxPort = 3555;
-        public const int DefaultBackendPort = 3555;
+        public const int DefaultNginxPort = 3555;   // 站点端口（nginx 前端入口）
+        public const int DefaultBackendPort = 3001;  // 后端 API 端口（MP 规范）
         // 服务状态监控间隔（秒）：面板定时刷新 nginx / python 存活状态，默认 5 秒
         public const int DefaultStatusMonitorSec = 5;
         // 启动时驻留系统托盘（不显示主窗口），默认关闭（启动时显示主窗口）
@@ -238,6 +238,13 @@ namespace AmzPilot
             {
                 System.Diagnostics.Debug.WriteLine("加载配置失败: " + ex.Message);
             }
+
+            // 旧版单端口布局（站点端口 == 后端端口）升级上来的配置：
+            // 恢复 MP 的分离架构后后端必须独立端口，否则 nginx 无法把 /api 反代过去。
+            if (s.BackendPort == s.NginxPort)
+            {
+                s.BackendPort = DefaultBackendPort;
+            }
             return s;
         }
 
@@ -278,3 +285,4 @@ namespace AmzPilot
         }
     }
 }
+

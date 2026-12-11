@@ -25,8 +25,11 @@ namespace AmzPilot
         public const string VersionFileName = "VERSION";
         public const string DepsVersionFileName = "DEPS_VERSION";
 
-        /// <summary>站点端口：AmzPilot 后端单端口同时托管前端与 API。</summary>
+        /// <summary>站点端口（nginx 监听）：浏览器访问入口，前端静态文件由 nginx 托管。</summary>
         public const int DefaultSitePort = 3555;
+
+        /// <summary>后端 API 端口（MP 规范 3001，由 nginx 反代 /api）。</summary>
+        public const int DefaultBackendPort = 3001;
 
         /// <summary>
         /// 当前版本：exe 只构建一次，版本以运行时后端包的 VERSION 为准，
@@ -70,6 +73,8 @@ namespace AmzPilot
         public static readonly string BROWSER_DIR = Path.Combine(CONFIG_DIR, "cloakbrowser");
 
         public static readonly string FRONTEND_DIR = Path.Combine(BACKEND_DIR, "frontend");
+        /// <summary>nginx 托管的前端静态目录（启动前从 runtime\backend\frontend 同步）。</summary>
+        public static readonly string WEB_DIR = Path.Combine(BASE_DIR, "web");
 
         // ---- 原面板的目录接口（AmzPilot 单版本，全部映射到实际目录）----
         public static bool IsTVersion { get { return false; } }
@@ -84,9 +89,10 @@ namespace AmzPilot
         public static bool DownloadFlagExists { get { return File.Exists(CurrentDownloadFlagFile); } }
         public static string CurrentCategoryYamlBackupFile { get { return Path.Combine(CONFIG_DIR, "category.yaml"); } }
 
-        // 原面板的历史常量（AmzPilot 不使用 nginx / git / ffmpeg，保留占位避免引用报错）
+        // 原面板的历史常量（AmzPilot 使用 nginx 托管前端，git / ffmpeg 仍不用，保留占位）
         public static readonly string NGINX_DIR = Path.Combine(BIN_DIR, "nginx");
         public static readonly string NGINX_CONFIG_DIR = Path.Combine(NGINX_DIR, "conf");
+        public static readonly string NGINX_PID_FILE = Path.Combine(NGINX_DIR, "logs", "nginx.pid");
         public static readonly string GIT_DIR = Path.Combine(BIN_DIR, "git");
         public static readonly string GIT_CMD_DIR = Path.Combine(GIT_DIR, "cmd");
         public static readonly string GIT_BIN_DIR = Path.Combine(GIT_DIR, "bin");
@@ -99,10 +105,10 @@ namespace AmzPilot
         public static readonly string APP_ICON = Path.Combine(BASE_DIR, "app.ico");
         public const string PANEL_LOG_PIPE = "AmzPilot.PanelLog";
 
-        /// <summary>站点地址（后端单端口）。</summary>
+        /// <summary>站点地址（nginx 监听端口，前端与 API 都从这里进）。</summary>
         public static string SITE_URL
         {
-            get { return "http://127.0.0.1:" + AppSettings.Current.BackendPort + "/"; }
+            get { return "http://127.0.0.1:" + AppSettings.Current.NginxPort + "/"; }
         }
 
         public static string ReleasePageUrl

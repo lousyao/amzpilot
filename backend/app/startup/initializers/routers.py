@@ -2,6 +2,8 @@
 汇总并注册应用的 API 路由。
 """
 
+import os
+
 from fastapi import FastAPI
 
 
@@ -26,7 +28,8 @@ def init_routers(app: FastAPI, api_prefix: str = "/api/v1") -> None:
     app.include_router(arr_router, prefix="/api/v3")
     # CookieCloud路由
     app.include_router(cookie_router, prefix="/cookiecloud")
-    # 前端静态资源（发行版单端口模式）：必须放在所有 API 路由之后，
-    # 否则根路径的通配路由会把 /api/* 抢先吃掉。
-    from app.amz_frontend import install_frontend
-    install_frontend(app)
+    # 前端静态资源：默认交给 nginx（MP 前后端分离）。
+    # 只有显式设置 AMZ_SERVE_FRONTEND=1 时才由后端单端口托管（开发/离线兜底）。
+    if os.environ.get("AMZ_SERVE_FRONTEND", "0").strip() == "1":
+        from app.amz_frontend import install_frontend
+        install_frontend(app)
