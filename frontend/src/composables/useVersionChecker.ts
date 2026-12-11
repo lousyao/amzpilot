@@ -121,8 +121,44 @@ export const clearCacheAndReload = async (): Promise<void> => {
  * 初始化应用唯一的 Service Worker coordinator。
  * 普通 dev 不注册；production 与显式 dev:pwa 复用同一个注册 Promise。
  */
-export const initializeServiceWorker = (): Promise<ServiceWorkerRegistration | undefined> =>
-  serviceWorkerCoordinator.initialize()
+export const initializeServiceWorker = async (): Promise<ServiceWorkerRegistration | undefined> => {
+  await healStaleServiceWorker()
+  return serviceWorkerCoordinator.initialize()
+}
+
+const STALE_SW_HEAL_FLAG = 'amz_stale_sw_healed'
+
+/** 探测 SW 脚本是否还能拿到真正的 JS（不存在时后端返回 404，不能让 HTML 冒充）。 */
+async function probeWorkerScript(url: string): Promise<boolean> {
+  try {
+    const response = await fetch(url, { cache: 'no-store' })
+    const type = response.headers.get('content-type') || ''
+    return response.ok && /javascript|ecmascript/i.test(type)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 旧版本残留的 Service Worker 自愈。
+ *
+ * 发行版可能不再产出 service-worker.js（PWA 插件只在特定构建模式启用），
+ * 此时浏览器里早期注册的 SW 会一直用旧预缓存接管页面，看起来像“代码回滚了”。
+ * 检测到注册存在、但脚本已经取不到时，注销 SW + 清空缓存并刷新一次。
+ */
+export async function healStaleServiceWorker(): Promise<void> {
+  if (!('serviceWorker' in navigator)) return
+  const registrations = await navigator.serviceWorker.getRegistrations().catch(() => [] as ServiceWorkerRegistration[])
+  if (!registrations.length) return
+
+  const scriptUrl = serviceWorkerRegistration?.scriptUrl
+  if (scriptUrl && (await probeWorkerScript(scriptUrl))) return
+  if (sessionStorage.getItem(STALE_SW_HEAL_FLAG) === '1') return
+  sessionStorage.setItem(STALE_SW_HEAL_FLAG, '1')
+  console.warn('[VersionChecker] 检出失效的 Service Worker，清理缓存并刷新')
+  await clearCachesAndServiceWorker()
+  reloadWithTimestamp()
+}
 
 /**
  * 版本检查 Composable

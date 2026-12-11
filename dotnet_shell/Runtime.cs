@@ -333,13 +333,14 @@ namespace AmzPilot
                     steps.Add("运行依赖包就绪");
                 }
 
-                // 3) 浏览器内核（可选）
-                //    v2 的采集走 CDP 连接用户本机 Chrome，发行版默认不提供 Chromium 包；
-                //    只有用户明确要「独立浏览器内核」时才下载，避免每次首启都去撞 404。
-                bool wantBrowser = IsTrue(ConfigHelper.GetString("download_browser", "0"));
+                // 3) 浏览器内核（发行版默认下载）
+                //    最终运行环境可能没有装任何浏览器，采集依赖 CDP 9222，
+                //    所以默认自带一份 Chromium 并以调试端口拉起；
+                //    只有显式配置 download_browser=0 才跳过（改用系统 Chrome）。
+                bool wantBrowser = !IsFalse(ConfigHelper.GetString("download_browser", "1"));
                 if (!wantBrowser)
                 {
-                    steps.Add("浏览器内核：跳过（使用系统 Chrome）");
+                    steps.Add("浏览器内核：已配置跳过（使用系统 Chrome）");
                 }
                 else if (full || FindBrowser() == null)
                 {
@@ -360,8 +361,8 @@ namespace AmzPilot
                     {
                         bool notFound = ex.Message != null && ex.Message.Contains("404");
                         steps.Add(notFound
-                            ? "发行版未提供浏览器内核包（XmlHttp 404），改用系统 Chrome"
-                            : $"浏览器内核下载失败（可改用系统 Chrome）：{ex.Message}");
+                            ? "浏览器内核下载失败：发行版缺少 browsers.zip 资产（HTTP 404），采集将无法连接 CDP"
+                            : $"浏览器内核下载失败（采集将无法连接 CDP）：{ex.Message}");
                     }
                 }
             }
@@ -378,6 +379,120 @@ namespace AmzPilot
             if (string.IsNullOrWhiteSpace(raw)) return false;
             var v = raw.Trim().ToLowerInvariant();
             return v == "1" || v == "true" || v == "yes" || v == "on";
+        }
+
+        /// <summary>显式关闭（0/false/no/off）；空值按“未配置”处理，不当作关闭。</summary>
+        private static bool IsFalse(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return false;
+            var v = raw.Trim().ToLowerInvariant();
+            return v == "0" || v == "false" || v == "no" || v == "off";
+        }
+
+        // ---------------- 内置浏览器（CDP 9222） ----------------
+
+        private static Process _browserProcess;
+
+        private const int CdpPort = 9222;
+
+        /// <summary>9222 上是否已经有可用的 CDP（用户自己的 Chrome 或上一次拉起的实例）。</summary>
+        public static bool CdpAlive()
+        {
+            try
+            {
+                using (var client = new HttpClient { Timeout = TimeSpan.FromSeconds(3) })
+                {
+                    var resp = client.GetAsync($"http://127.0.0.1:{CdpPort}/json/version")
+                        .GetAwaiter().GetResult();
+                    return resp.IsSuccessStatusCode;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// 拉起内置 Chromium 并开放 CDP 9222，供后端采集使用。
+        /// 已经能连上 9222 时直接复用，不重复开进程。
+        /// </summary>
+        public static bool StartBundledBrowser(out string message)
+        {
+            message = null;
+            if (CdpAlive())
+            {
+                message = $"CDP {CdpPort} 已可用，复用现有浏览器";
+                return true;
+            }
+            var chrome = FindBrowser();
+            if (chrome == null)
+            {
+                message = @"未找到浏览器内核（runtime\browsers\**\chrome.exe），采集将无法连接 CDP";
+                return false;
+            }
+
+            var profile = Path.Combine(DataDir, "browser-profile");
+            Directory.CreateDirectory(profile);
+            // 服务器/无桌面环境默认无头；需要人工登录 Amazon 时可配置 browser_headless=0
+            bool headless = !IsFalse(ConfigHelper.GetString("browser_headless", "1"));
+
+            var args = new StringBuilder();
+            args.Append($"--remote-debugging-port={CdpPort} --remote-debugging-address=127.0.0.1 ");
+            args.Append($"--user-data-dir=\"{profile}\" ");
+            args.Append("--no-first-run --no-default-browser-check --disable-background-networking ");
+            args.Append("--disable-sync --disable-extensions --disable-popup-blocking ");
+            args.Append("--disable-features=Translate,OptimizationHints,MediaRouter ");
+            args.Append("--window-size=1366,900 ");
+            if (headless) args.Append("--headless=new ");
+            args.Append("about:blank");
+
+            var psi = new ProcessStartInfo
+            {
+                FileName = chrome,
+                Arguments = args.ToString(),
+                WorkingDirectory = Path.GetDirectoryName(chrome),
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden,
+            };
+            try
+            {
+                _browserProcess = Process.Start(psi);
+            }
+            catch (Exception ex)
+            {
+                message = "浏览器内核启动失败：" + ex.Message;
+                return false;
+            }
+
+            // 等 CDP 端口就绪（冷启动一般 1-3 秒）
+            for (int i = 0; i < 30; i++)
+            {
+                System.Threading.Thread.Sleep(500);
+                if (CdpAlive())
+                {
+                    message = $"内置浏览器已启动（CDP {CdpPort}{(headless ? "，无头模式" : "")}）";
+                    return true;
+                }
+            }
+            message = $"浏览器已启动但 CDP {CdpPort} 未就绪，采集可能不可用";
+            return false;
+        }
+
+        /// <summary>停止由本程序拉起的浏览器（外部 Chrome 不动）。</summary>
+        public static void StopBundledBrowser()
+        {
+            try
+            {
+                if (_browserProcess != null && !_browserProcess.HasExited)
+                {
+                    _browserProcess.Kill();
+                    _browserProcess.WaitForExit(5000);
+                }
+            }
+            catch { }
+            _browserProcess = null;
         }
 
         /// <summary>只更新后端程序包（调用前必须先停止服务，否则文件被占用）。</summary>

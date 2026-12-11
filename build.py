@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import re
 import os
 import shutil
 import subprocess
@@ -40,6 +41,7 @@ BACKEND = ROOT / "backend"
 FRONTEND_DIST = ROOT / "frontend" / "dist"
 OUT_BACKEND = ROOT / "AmzPilot-backend.zip"
 OUT_DEPS = ROOT / "AmzPilot-deps.zip"
+OUT_BROWSER = ROOT / "browsers.zip"
 
 # 后端包里只放运行必需的东西；config 目录里有用户数据库（840 MB），绝不能打进去
 INCLUDE_DIRS = ["app", "database", "native", "public", "skills"]
@@ -82,6 +84,36 @@ def _skip(path: Path) -> bool:
     if path.suffix.lower() in SKIP_SUFFIX:
         return True
     return False
+
+
+def bump_version() -> str:
+    """把 APP_VERSION / FRONTEND_VERSION / csproj Version 一起 +1 个 patch。
+
+    每次修复都必须推进版本号，否则用户那边无法判断拿到的到底是哪一版
+    （前端 PWA 有 service worker 缓存，版本号不变很容易看起来像“回滚”）。
+    """
+    version_file = BACKEND / "version.py"
+    text = version_file.read_text(encoding="utf-8")
+    current = app_version()  # 形如 v2.0.0
+    raw = current.lstrip("vV")
+    parts = [int(x) for x in raw.split(".")[:3]]
+    while len(parts) < 3:
+        parts.append(0)
+    parts[2] += 1
+    new = "v" + ".".join(str(p) for p in parts)
+
+    text = re.sub(r"APP_VERSION\s*=\s*'[^']*'", f"APP_VERSION = '{new}'", text)
+    text = re.sub(r"FRONTEND_VERSION\s*=\s*'[^']*'", f"FRONTEND_VERSION = '{new}'", text)
+    version_file.write_text(text, encoding="utf-8")
+
+    csproj = ROOT / "dotnet_shell" / "AmzPilot.csproj"
+    if csproj.is_file():
+        c = csproj.read_text(encoding="utf-8")
+        c = re.sub(r"<Version>[^<]*</Version>", f"<Version>{new.lstrip('vV')}</Version>", c)
+        csproj.write_text(c, encoding="utf-8")
+
+    print(f"版本 {current} -> {new}")
+    return new
 
 
 def build_backend_package() -> Path:
@@ -179,6 +211,48 @@ def build_deps_package() -> Path:
     return OUT_DEPS
 
 
+def _playwright_chromium_dir(explicit: Path | None = None) -> Path:
+    """定位要打进 browsers.zip 的 Chromium（默认取 ms-playwright 里最新的 chromium-*）。"""
+    if explicit is not None:
+        if not explicit.is_dir():
+            raise SystemExit(f"指定的 Chromium 目录不存在：{explicit}")
+        return explicit
+    base = Path(os.environ.get("LOCALAPPDATA", "")) / "ms-playwright"
+    if not base.is_dir():
+        raise SystemExit(
+            "找不到 ms-playwright 目录，请先执行 python -m playwright install chromium，"
+            "或用 --browser-dir 指定 Chromium 目录"
+        )
+    candidates = [p for p in base.glob("chromium-*") if p.is_dir()]
+    if not candidates:
+        raise SystemExit("ms-playwright 下没有 chromium-* 目录，请先安装 Playwright Chromium")
+    # 版本号最大的那个
+    return max(candidates, key=lambda p: int(p.name.split("-")[-1]) if p.name.split("-")[-1].isdigit() else 0)
+
+
+def build_browser_package(browser_dir: Path | None = None) -> Path:
+    """打包浏览器内核：解压到 runtime\\browsers 后保留 <version>\\chrome-win64\\chrome.exe 结构。"""
+    src = _playwright_chromium_dir(browser_dir)
+    chrome = next((p for p in src.rglob("chrome.exe")), None)
+    if chrome is None:
+        raise SystemExit(f"{src} 里没有 chrome.exe，无法打包浏览器内核")
+    total = sum(f.stat().st_size for f in src.rglob("*") if f.is_file())
+    print(f"浏览器源 {src}（{total / 1024 / 1024:.0f} MB，chrome.exe={chrome}）")
+
+    if OUT_BROWSER.exists():
+        OUT_BROWSER.unlink()
+    count = 0
+    started = time.time()
+    with zipfile.ZipFile(OUT_BROWSER, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        for path in src.rglob("*"):
+            if path.is_dir() or path.suffix in {".pyc", ".pyo"}:
+                continue
+            zf.write(path, path.relative_to(src.parent).as_posix())
+            count += 1
+    print(f"完成 {OUT_BROWSER.name}: {count} 文件 / {OUT_BROWSER.stat().st_size / 1024 / 1024:.1f} MB / {time.time() - started:.0f}s")
+    return OUT_BROWSER
+
+
 def build_shell(version: str) -> Path:
     """编译 .NET 外壳（几十 KB，内置自更新，只需要构建一次）。"""
     out = ROOT / "dist_shell"
@@ -199,11 +273,17 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--backend-package", action="store_true")
     parser.add_argument("--deps-package", action="store_true")
+    parser.add_argument("--browser-package", action="store_true")
+    parser.add_argument("--browser-dir", default=None, help="指定 Chromium 目录（默认取 ms-playwright 最新版）")
     parser.add_argument("--shell", action="store_true")
     parser.add_argument("--all", action="store_true")
+    parser.add_argument("--bump", action="store_true", help="先把版本号 +1 再打包")
     args = parser.parse_args()
 
-    if not any([args.backend_package, args.deps_package, args.shell, args.all]):
+    if args.bump:
+        bump_version()
+
+    if not any([args.backend_package, args.deps_package, args.browser_package, args.shell, args.all]):
         parser.print_help()
         return
 
@@ -211,6 +291,8 @@ def main() -> None:
         build_backend_package()
     if args.all or args.deps_package:
         build_deps_package()
+    if args.all or args.browser_package:
+        build_browser_package(Path(args.browser_dir) if args.browser_dir else None)
     if args.all or args.shell:
         build_shell(app_version())
 

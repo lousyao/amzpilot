@@ -89,6 +89,8 @@ namespace AmzPilot
                             if (py != null && entry != null)
                             {
                                 Runtime.StartBackend(py, entry);
+                                Runtime.StartBundledBrowser(out var bmsg);
+                                Console.WriteLine(bmsg ?? "");
                                 Console.WriteLine("服务已启动：" + Runtime.SiteUrl);
                                 // serve：前台常驻（脚本/无界面场景），Ctrl+C 退出；
                                 // start：只负责拉起，退出后由面板继续托管前端服务。
@@ -100,6 +102,7 @@ namespace AmzPilot
                                         Console.CancelKeyPress += (s, e) => { e.Cancel = true; wait.Set(); };
                                         wait.WaitOne();
                                     }
+                                    Runtime.StopBundledBrowser();
                                     Runtime.StopBackend();
                                 }
                             }
@@ -112,6 +115,7 @@ namespace AmzPilot
                             break;
                         }
                     case "stop":
+                        Runtime.StopBundledBrowser();
                         Runtime.StopBackend();
                         Console.WriteLine("服务已停止");
                         break;
@@ -457,6 +461,8 @@ namespace AmzPilot
                         return;
                     }
                     Runtime.StartBackend(py, entry);
+                    Runtime.StartBundledBrowser(out var bmsg);
+                    AppendLog("[面板] " + (bmsg ?? "浏览器未启动"));
                     AppendLog("[面板] 服务已启动（后台运行，无命令行窗口）");
                 }
                 catch (Exception ex)
@@ -474,6 +480,7 @@ namespace AmzPilot
         private void StopService()
         {
             AppendLog("[面板] 正在停止服务…");
+            Runtime.StopBundledBrowser();
             var ok = Runtime.StopBackend();
             AppendLog(ok ? "[面板] 服务已优雅关闭" : "[面板] 服务未在运行");
         }
