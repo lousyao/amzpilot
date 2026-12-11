@@ -161,13 +161,25 @@ namespace AmzPilot
                     ctx.Response.StatusCode = (int)resp.StatusCode;
                     foreach (var header in resp.Headers)
                     {
-                        if (header.Key.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (IsHopHeader(header.Key)) continue;
                         try { ctx.Response.Headers[header.Key] = string.Join(",", header.Value); } catch { }
                     }
                     foreach (var header in resp.Content.Headers)
                     {
-                        if (header.Key.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (IsHopHeader(header.Key)) continue;
                         try { ctx.Response.Headers[header.Key] = string.Join(",", header.Value); } catch { }
+                    }
+                    // 🔴 Content-Length / chunked 必须二选一显式设置：
+                    //    直接把上游的 Content-Length 头塞进 Headers 再写流，
+                    //    HttpListener 会抛 87「参数错误」并断开连接。
+                    var length = resp.Content.Headers.ContentLength;
+                    if (length.HasValue && length.Value >= 0)
+                    {
+                        ctx.Response.ContentLength64 = length.Value;
+                    }
+                    else
+                    {
+                        ctx.Response.SendChunked = true;
                     }
                     using (var body = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false))
                     {
@@ -176,6 +188,14 @@ namespace AmzPilot
                 }
             }
             ctx.Response.Close();
+        }
+
+        private static bool IsHopHeader(string name)
+        {
+            return name.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("Connection", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("Keep-Alive", StringComparison.OrdinalIgnoreCase);
         }
 
         private static async Task ServeStaticAsync(HttpListenerContext ctx, string path)
