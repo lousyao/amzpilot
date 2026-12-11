@@ -254,18 +254,28 @@ def build_browser_package(browser_dir: Path | None = None) -> Path:
 
 
 def build_shell(version: str) -> Path:
-    """编译 .NET 外壳（几十 KB，内置自更新，只需要构建一次）。"""
+    """编译启动器（launcher，基于 Windows-MoviePilot 的服务管理面板）。
+
+    自包含单文件发布：目标机器不需要装 .NET 运行库，双击即用。
+    exe 只构建一次，后续版本迭代只换运行时后端包（AmzPilot-backend.zip）。
+    """
     out = ROOT / "dist_shell"
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True, exist_ok=True)
     cmd = [
-        "dotnet", "publish", str(ROOT / "dotnet_shell" / "AmzPilot.csproj"),
-        "-c", "Release", "-o", str(out), f"-p:Version={version.lstrip('vV')}",
+        "dotnet", "publish", str(ROOT / "launcher" / "AmzPilot.csproj"),
+        "-c", "Release", "-r", "win-x64", "--self-contained", "true",
+        "-p:PublishSingleFile=true", "-p:IncludeNativeLibrariesForSelfExtract=true",
+        "-p:EnableCompressionInSingleFile=true",
+        "-o", str(out), f"-p:Version={version.lstrip('vV')}",
     ]
     print("$ " + " ".join(cmd))
     result = subprocess.run(cmd, cwd=str(ROOT))
     if result.returncode != 0:
         raise SystemExit("dotnet publish 失败")
     exe = out / "AmzPilot.exe"
-    print(f"完成 {exe}（{exe.stat().st_size / 1024:.0f} KB）")
+    print(f"完成 {exe}（{exe.stat().st_size / 1024 / 1024:.1f} MB，自包含单文件）")
     return exe
 
 
