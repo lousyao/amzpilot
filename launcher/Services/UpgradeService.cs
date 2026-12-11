@@ -24,7 +24,9 @@ namespace AmzPilot.Services
             {
                 return "https://github.com/" + AppConfig.RepoSlug + "/releases/latest/download/" + asset;
             }
-            return "https://github.com/" + AppConfig.RepoSlug + "/releases/download/" + tag.TrimStart('v', 'V') + "/" + asset;
+            // tag 原样使用（本仓库 tag 带 v 前缀，例如 v2.3.4）；
+            // 早期实现会 TrimStart('v') 拼成 /download/2.3.4/，GitHub 直接 404。
+            return "https://github.com/" + AppConfig.RepoSlug + "/releases/download/" + tag.Trim() + "/" + asset;
         }
 
         /// <summary>查询远端最新版本 tag（不带 v 前缀）；失败返回 null。</summary>
