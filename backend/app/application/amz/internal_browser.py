@@ -22,11 +22,11 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlparse
 
+from app.application.amz import browser_runtime
 from app.runtime.config import settings
 from app.runtime.log import logger
 
 _LOCK = asyncio.Lock()
-_playwright: Any = None
 _context: Any = None
 
 PROFILE_DIR_NAME = "amz-browser-profile"
@@ -95,38 +95,8 @@ def _profile_dir() -> Path:
 
 
 def chrome_executable() -> Optional[str]:
-    """定位可用的 Chromium：环境变量优先，其次 Playwright 缓存与随包 runtime。"""
-    explicit = os.getenv("AMZ_CHROMIUM_EXECUTABLE")
-    if explicit and Path(explicit).exists():
-        return explicit
-
-    roots: list[Path] = []
-    local_appdata = os.getenv("LOCALAPPDATA")
-    if local_appdata:
-        roots.append(Path(local_appdata) / "ms-playwright")
-    roots.extend(
-        [
-            Path.home() / ".cache" / "ms-playwright",
-            Path.home() / "Library" / "Caches" / "ms-playwright",
-            Path(settings.ROOT_PATH).parent / "runtime" / "browsers",
-            Path(settings.ROOT_PATH) / "runtime" / "browsers",
-        ]
-    )
-    relative_paths = (
-        "chrome-win64/chrome.exe",
-        "chrome-win/chrome.exe",
-        "chrome-linux/chrome",
-        "chrome-mac/Chromium.app/Contents/MacOS/Chromium",
-    )
-    for root in roots:
-        if not root.exists():
-            continue
-        for item in sorted(root.glob("chromium-*"), reverse=True):
-            for relative in relative_paths:
-                candidate = item / relative
-                if candidate.exists():
-                    return str(candidate)
-    return None
+    """MP 内置 CloakBrowser 内核路径（未下载时返回 None，首次采集会自动下载）。"""
+    return browser_runtime.kernel_path()
 
 
 def looks_blocked(html: str) -> bool:
@@ -176,61 +146,30 @@ def _cookie_items(cookie: str, base_url: str) -> list[dict[str, Any]]:
 
 
 async def _open_context(site: Any) -> Any:
-    """懒启动并复用同一个持久化 Chromium 上下文。"""
-    global _playwright, _context
+    """懒启动并复用同一个持久化 CloakBrowser 上下文（MP 内置内核）。"""
+    global _context
     if _context is not None:
         return _context
 
-    from playwright.async_api import async_playwright
-
-    headless = browser_headless(site)
-    kwargs: dict[str, Any] = {
-        "user_data_dir": str(_profile_dir()),
-        "headless": headless,
-        "locale": "en-US",
-        "timezone_id": "America/New_York",
-        "viewport": {"width": 1440, "height": 960},
-        "args": [
-            "--disable-blink-features=AutomationControlled",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--disable-dev-shm-usage",
-        ],
-    }
-    executable = chrome_executable()
-    if executable:
-        kwargs["executable_path"] = executable
-    if getattr(site, "ua", None):
-        kwargs["user_agent"] = site.ua
-    proxy = _proxy_for(site)
-    if proxy:
-        kwargs["proxy"] = {"server": proxy}
-
-    _playwright = await async_playwright().start()
-    try:
-        _context = await _playwright.chromium.launch_persistent_context(**kwargs)
-    except Exception:
-        with suppress(Exception):
-            await _playwright.stop()
-        _playwright = None
-        raise
-    _context.set_default_timeout(60000)
-    logger.info("[amz-browser] AmzPilot 内置浏览器已启动（headless=%s，profile=%s）", headless, _profile_dir())
+    _context = await browser_runtime.open_persistent_context(
+        _profile_dir(),
+        headless=browser_headless(site),
+        locale="en-US",
+        timezone="America/New_York",
+        proxy=_proxy_for(site),
+        user_agent=getattr(site, "ua", None) or None,
+    )
     return _context
 
 
 async def _reset_context() -> None:
     """上下文异常时重建，避免后续请求全部失败。"""
-    global _playwright, _context
-    context, playwright = _context, _playwright
+    global _context
+    context = _context
     _context = None
-    _playwright = None
     if context is not None:
         with suppress(Exception):
             await context.close()
-    if playwright is not None:
-        with suppress(Exception):
-            await playwright.stop()
 
 
 async def fetch_html(

@@ -53,6 +53,13 @@ namespace AmzPilot
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
+            // 未处理异常写文件：WinExe 没有控制台，崩了就只剩“窗口闪一下”，
+            // 之前排查“关窗直接退出”就是靠这个日志。
+            AppDomain.CurrentDomain.UnhandledException += (s, e) =>
+                Program.TrayLog("[崩溃] " + e.ExceptionObject);
+            Application.ThreadException += (s, e) =>
+                Program.TrayLog("[UI异常] " + e.Exception);
+
             var form = new MainForm();
             Application.Run(form);
         }
@@ -91,8 +98,8 @@ namespace AmzPilot
                             {
                                 Runtime.StartBackend(py, entry);
                                 CliLog("后端进程已拉起：" + py);
-                                Runtime.StartBundledBrowser(out var bmsg);
-                                CliLog(bmsg ?? "浏览器未启动");
+                                // 浏览器内核由后端 MP 浏览器栈（CloakBrowser）按需下载与拉起，
+                                // 外壳不再自开 CDP 端口。
                                 CliLog("服务地址：" + Runtime.SiteUrl);
                                 // serve：前台常驻（脚本/无界面场景），Ctrl+C 退出；
                                 // start：只负责拉起，退出后由面板继续托管前端服务。
@@ -112,7 +119,6 @@ namespace AmzPilot
                             break;
                         }
                     case "stop":
-                        Runtime.StopBundledBrowser();
                         Runtime.StopBackend();
                         CliLog("服务已停止");
                         break;
@@ -127,6 +133,20 @@ namespace AmzPilot
             }
         }
 
+        /// <summary>托盘/崩溃日志写 logs\panel.log：WinExe 无控制台，出问题只能看文件。</summary>
+        public static void TrayLog(string message)
+        {
+            try
+            {
+                Console.WriteLine(message);
+                Directory.CreateDirectory(Runtime.LogDir);
+                File.AppendAllText(
+                    Path.Combine(Runtime.LogDir, "panel.log"),
+                    $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {message}{Environment.NewLine}",
+                    Encoding.UTF8);
+            }
+            catch { }
+        }
         /// <summary>命令行模式的日志：exe 是 WinExe，没有控制台可看，统一写 logs\cli.log。</summary>
         private static void CliLog(string message)
         {
@@ -190,6 +210,63 @@ namespace AmzPilot
             _timer.Tick += async (s, e) => await RefreshStatusAsync();
             _timer.Start();
             Shown += async (s, e) => await RefreshStatusAsync();
+            // 关闭窗口缩到右下角托盘（Windows 版 MP 启动器同样的交互），
+            // 只有托盘菜单「退出」才真正结束进程。
+            SetupTray();
+        }
+
+        private NotifyIcon _tray;
+        private bool _exiting;
+
+        private void SetupTray()
+        {
+            Icon appIcon;
+            try { appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
+            catch { appIcon = SystemIcons.Application; }
+
+            var menu = new ContextMenuStrip();
+            menu.Items.Add("打开面板", null, (s, e) => RestoreFromTray());
+            menu.Items.Add("打开站点", null, (s, e) => OpenSite());
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("启动服务", null, (s, e) => { RestoreFromTray(); StartService(); });
+            menu.Items.Add("停止服务", null, (s, e) => StopService());
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("退出", null, (s, e) => ExitApplication());
+
+            _tray = new NotifyIcon
+            {
+                Icon = appIcon,
+                Text = "AmzPilot 选品库 服务管理控制台",
+                Visible = true,
+                ContextMenuStrip = menu,
+            };
+            _tray.DoubleClick += (s, e) => RestoreFromTray();
+            _tray.BalloonTipTitle = "AmzPilot";
+            _tray.BalloonTipText = "面板已缩到托盘，服务仍在后台运行。双击图标可重新打开。";
+            Icon = appIcon;
+        }
+
+        private void RestoreFromTray()
+        {
+            ShowInTaskbar = true;
+            Show();
+            WindowState = FormWindowState.Normal;
+            Activate();
+        }
+
+        private void ExitApplication()
+        {
+            _exiting = true;
+            try { _timer.Stop(); } catch { }
+            try { Runtime.StopBackend(); } catch { }
+            if (_tray != null)
+            {
+                _tray.Visible = false;
+                _tray.Dispose();
+                _tray = null;
+            }
+            Close();
+            Application.Exit();
         }
 
         private void BuildUi()
@@ -473,9 +550,11 @@ namespace AmzPilot
                         return;
                     }
                     Runtime.StartBackend(py, entry);
-                    Runtime.StartBundledBrowser(out var bmsg);
-                    AppendLog("[面板] " + (bmsg ?? "浏览器未启动"));
-                    AppendLog("[面板] 服务已启动（后台运行，无命令行窗口）");
+                    AppendLog("[面板] 服务已启动（后台运行，无命令行窗口；浏览器内核由后端按需拉起）");
+                    // 首次采集要下载 MP 内核，提示一下避免误以为卡住
+                    AppendLog(Runtime.FindBrowser() == null
+                        ? "[面板] 浏览器内核尚未就绪：首次采集时由 MP 浏览器栈自动下载"
+                        : "[面板] 浏览器内核已就绪");
                 }
                 catch (Exception ex)
                 {
@@ -492,9 +571,9 @@ namespace AmzPilot
         private void StopService()
         {
             AppendLog("[面板] 正在停止服务…");
-            Runtime.StopBundledBrowser();
             var ok = Runtime.StopBackend();
             AppendLog(ok ? "[面板] 服务已优雅关闭" : "[面板] 服务未在运行");
+            BeginInvoke(new Action(async () => await RefreshStatusAsync()));
         }
 
         private void OpenSite()
@@ -569,7 +648,42 @@ namespace AmzPilot
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
+            Program.TrayLog($"FormClosing reason={e.CloseReason} exiting={_exiting}");
+            // 点右上角 X / Alt+F4 / 任务栏关闭：缩到托盘，服务继续跑；
+            // 只有托盘「退出」才真正结束。
+            // 🔴 不要只判断 CloseReason.UserClosing：外部 WM_CLOSE（脚本、任务栏右键）
+            //    的 CloseReason 可能是 None，会直接退出进程。
+            bool systemShutdown = e.CloseReason == CloseReason.WindowsShutDown
+                || e.CloseReason == CloseReason.TaskManagerClosing
+                || e.CloseReason == CloseReason.ApplicationExitCall;
+            if (!_exiting && !systemShutdown)
+            {
+                e.Cancel = true;
+                try
+                {
+                    ShowInTaskbar = false;
+                    Hide();
+                    Program.TrayLog($"缩到托盘（CloseReason={e.CloseReason}）");
+                    if (_tray != null)
+                    {
+                        _tray.Visible = true;
+                        _tray.ShowBalloonTip(3000);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    // 托盘相关 API 在无 shell 的会话里可能失败；绝不能因此让进程退出。
+                    Program.TrayLog("缩托盘失败（保持后台运行）：" + ex.Message);
+                }
+                return;
+            }
             _timer.Stop();
+            if (_tray != null)
+            {
+                _tray.Visible = false;
+                _tray.Dispose();
+                _tray = null;
+            }
             base.OnFormClosing(e);
         }
     }

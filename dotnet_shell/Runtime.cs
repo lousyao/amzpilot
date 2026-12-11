@@ -31,7 +31,6 @@ namespace AmzPilot
         // 依赖包单独发一个资产：它很大（几百 MB）但很少变，
         // 只有 DEPS_VERSION 变了才重新下载，日常更新只拉后端代码包。
         public const string DepsAsset = "AmzPilot-deps.zip";
-        public const string BrowserAsset = "browsers.zip";
         public const int ApiPort = 3555;
         public const int ProxyPort = 3555;
 
@@ -126,7 +125,8 @@ namespace AmzPilot
         public static string RuntimeDir => Path.Combine(BaseDir, "runtime");
         public static string PythonDir => Path.Combine(RuntimeDir, "python");
         public static string BackendDir => Path.Combine(RuntimeDir, "backend");
-        public static string BrowserDir => Path.Combine(RuntimeDir, "browsers");
+        /// <summary>MP 内置浏览器（CloakBrowser）内核缓存，跟着数据目录走。</summary>
+        public static string BrowserDir => Path.Combine(DataDir, "cloakbrowser");
         public static string DataDir => Path.Combine(BaseDir, "data");
         public static string LogDir => Path.Combine(BaseDir, "logs");
 
@@ -159,6 +159,8 @@ namespace AmzPilot
 
         public static string FindBrowser()
         {
+            // 浏览器内核由后端 MP 浏览器栈（CloakBrowser）自己下载/缓存；
+            // 这里只回报是否已就绪，用于面板展示，不参与启动。
             if (!Directory.Exists(BrowserDir)) return null;
             return Directory.EnumerateFiles(BrowserDir, "chrome.exe", SearchOption.AllDirectories)
                 .FirstOrDefault();
@@ -220,19 +222,35 @@ namespace AmzPilot
         {
             try
             {
-                string api = string.Equals(version, "latest", StringComparison.OrdinalIgnoreCase)
+                bool isLatest = string.Equals(version, "latest", StringComparison.OrdinalIgnoreCase);
+                string api = isLatest
                     ? string.Format("https://api.github.com/repos/{0}/releases/latest", RepoSlug)
                     : string.Format("https://api.github.com/repos/{0}/releases/tags/{1}", RepoSlug, version);
                 string json = Downloader.DownloadText(api, Downloader.BuildProxyUrl());
-                if (string.IsNullOrEmpty(json)) return null;
+                if (!string.IsNullOrEmpty(json))
+                {
+                    // assets 数组里 name 在 browser_download_url 之前，按名字定位后取地址
+                    var pattern = new Regex(
+                        "\"name\"\\s*:\\s*\"" + Regex.Escape(asset) +
+                        "\".{0,400}?\"browser_download_url\"\\s*:\\s*\"([^\"]+)\"",
+                        RegexOptions.Singleline);
+                    var match = pattern.Match(json);
+                    if (match.Success) return match.Groups[1].Value;
+                }
 
-                // assets 数组里 name 在 browser_download_url 之前，按名字定位后取地址
-                var pattern = new Regex(
-                    "\"name\"\\s*:\\s*\"" + Regex.Escape(asset) +
-                    "\".{0,400}?\"browser_download_url\"\\s*:\\s*\"([^\"]+)\"",
+                // 最新 release 没有这个资产时（依赖包只在变化时才跟版本上传），
+                // 回退到最近若干 release 里找同名资产，避免每次发版都重传几百 MB。
+                if (!isLatest) return null;
+                string list = Downloader.DownloadText(
+                    string.Format("https://api.github.com/repos/{0}/releases?per_page=30", RepoSlug),
+                    Downloader.BuildProxyUrl());
+                if (string.IsNullOrEmpty(list)) return null;
+                var urlPattern = new Regex(
+                    "https://github\\.com/" + Regex.Escape(RepoSlug) + "/releases/download/[^/\"]+/" +
+                    Regex.Escape(asset) + "\"",
                     RegexOptions.Singleline);
-                var match = pattern.Match(json);
-                return match.Success ? match.Groups[1].Value : null;
+                var found = urlPattern.Match(list);
+                return found.Success ? found.Value.TrimEnd('"') : null;
             }
             catch
             {
@@ -332,39 +350,6 @@ namespace AmzPilot
                     }
                     steps.Add("运行依赖包就绪");
                 }
-
-                // 3) 浏览器内核（发行版默认下载）
-                //    最终运行环境可能没有装任何浏览器，采集依赖 CDP 9222，
-                //    所以默认自带一份 Chromium 并以调试端口拉起；
-                //    只有显式配置 download_browser=0 才跳过（改用系统 Chrome）。
-                bool wantBrowser = !IsFalse(ConfigHelper.GetString("download_browser", "1"));
-                if (!wantBrowser)
-                {
-                    steps.Add("浏览器内核：已配置跳过（使用系统 Chrome）");
-                }
-                else if (full || FindBrowser() == null)
-                {
-                    steps.Add("下载浏览器内核…");
-                    var brZip = Path.Combine(RuntimeDir, BrowserAsset);
-                    try
-                    {
-                        DownloadAsset(
-                            BrowserAsset, brZip, version,
-                            progress == null ? null : (Action<long, long>)((d, t) => progress("browser", d, t)));
-                        // 🔴 内核【不能剥外层目录】：Playwright 靠
-                        //    PLAYWRIGHT_BROWSERS_PATH/<版本目录>/chrome-win64/chrome.exe 定位。
-                        Downloader.ExtractZip(brZip, BrowserDir, false);
-                        SafeDelete(brZip);
-                        steps.Add("浏览器内核就绪");
-                    }
-                    catch (Exception ex)
-                    {
-                        bool notFound = ex.Message != null && ex.Message.Contains("404");
-                        steps.Add(notFound
-                            ? "浏览器内核下载失败：发行版缺少 browsers.zip 资产（HTTP 404），采集将无法连接 CDP"
-                            : $"浏览器内核下载失败（采集将无法连接 CDP）：{ex.Message}");
-                    }
-                }
             }
             catch (Exception ex)
             {
@@ -389,111 +374,6 @@ namespace AmzPilot
             return v == "0" || v == "false" || v == "no" || v == "off";
         }
 
-        // ---------------- 内置浏览器（CDP 9222） ----------------
-
-        private static Process _browserProcess;
-
-        private const int CdpPort = 9222;
-
-        /// <summary>9222 上是否已经有可用的 CDP（用户自己的 Chrome 或上一次拉起的实例）。</summary>
-        public static bool CdpAlive()
-        {
-            try
-            {
-                using (var client = new HttpClient { Timeout = TimeSpan.FromSeconds(3) })
-                {
-                    var resp = client.GetAsync($"http://127.0.0.1:{CdpPort}/json/version")
-                        .GetAwaiter().GetResult();
-                    return resp.IsSuccessStatusCode;
-                }
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
-        /// <summary>
-        /// 拉起内置 Chromium 并开放 CDP 9222，供后端采集使用。
-        /// 已经能连上 9222 时直接复用，不重复开进程。
-        /// </summary>
-        public static bool StartBundledBrowser(out string message)
-        {
-            message = null;
-            if (CdpAlive())
-            {
-                message = $"CDP {CdpPort} 已可用，复用现有浏览器";
-                return true;
-            }
-            var chrome = FindBrowser();
-            if (chrome == null)
-            {
-                message = @"未找到浏览器内核（runtime\browsers\**\chrome.exe），采集将无法连接 CDP";
-                return false;
-            }
-
-            var profile = Path.Combine(DataDir, "browser-profile");
-            Directory.CreateDirectory(profile);
-            // 服务器/无桌面环境默认无头；需要人工登录 Amazon 时可配置 browser_headless=0
-            bool headless = !IsFalse(ConfigHelper.GetString("browser_headless", "1"));
-
-            var args = new StringBuilder();
-            args.Append($"--remote-debugging-port={CdpPort} --remote-debugging-address=127.0.0.1 ");
-            args.Append($"--user-data-dir=\"{profile}\" ");
-            args.Append("--no-first-run --no-default-browser-check --disable-background-networking ");
-            args.Append("--disable-sync --disable-extensions --disable-popup-blocking ");
-            args.Append("--disable-features=Translate,OptimizationHints,MediaRouter ");
-            args.Append("--window-size=1366,900 ");
-            if (headless) args.Append("--headless=new ");
-            args.Append("about:blank");
-
-            var psi = new ProcessStartInfo
-            {
-                FileName = chrome,
-                Arguments = args.ToString(),
-                WorkingDirectory = Path.GetDirectoryName(chrome),
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WindowStyle = ProcessWindowStyle.Hidden,
-            };
-            try
-            {
-                _browserProcess = Process.Start(psi);
-            }
-            catch (Exception ex)
-            {
-                message = "浏览器内核启动失败：" + ex.Message;
-                return false;
-            }
-
-            // 等 CDP 端口就绪（冷启动一般 1-3 秒）
-            for (int i = 0; i < 30; i++)
-            {
-                System.Threading.Thread.Sleep(500);
-                if (CdpAlive())
-                {
-                    message = $"内置浏览器已启动（CDP {CdpPort}{(headless ? "，无头模式" : "")}）";
-                    return true;
-                }
-            }
-            message = $"浏览器已启动但 CDP {CdpPort} 未就绪，采集可能不可用";
-            return false;
-        }
-
-        /// <summary>停止由本程序拉起的浏览器（外部 Chrome 不动）。</summary>
-        public static void StopBundledBrowser()
-        {
-            try
-            {
-                if (_browserProcess != null && !_browserProcess.HasExited)
-                {
-                    _browserProcess.Kill();
-                    _browserProcess.WaitForExit(5000);
-                }
-            }
-            catch { }
-            _browserProcess = null;
-        }
 
         /// <summary>只更新后端程序包（调用前必须先停止服务，否则文件被占用）。</summary>
         public static List<string> UpdateBackend(string version = "latest")
@@ -657,6 +537,19 @@ namespace AmzPilot
             psi.Environment["PYTHONUTF8"] = "1";
             psi.Environment["PYTHONIOENCODING"] = "utf-8";
             psi.Environment["PYTHONPATH"] = Path.GetDirectoryName(entry);
+            // MP 内置浏览器（CloakBrowser）：内核缓存放 data\cloakbrowser，
+            // 首次采集时由后端自己下载，外壳不拉 CDP 端口、也不绑定系统浏览器。
+            Directory.CreateDirectory(BrowserDir);
+            psi.Environment["CLOAKBROWSER_CACHE_DIR"] = BrowserDir;
+            // 内核下载与页面访问都走面板里配置的代理（CloakBrowser 读标准代理环境变量）。
+            string proxyUrl = Downloader.BuildProxyUrl();
+            if (!string.IsNullOrEmpty(proxyUrl))
+            {
+                psi.Environment["HTTP_PROXY"] = proxyUrl;
+                psi.Environment["HTTPS_PROXY"] = proxyUrl;
+                psi.Environment["http_proxy"] = proxyUrl;
+                psi.Environment["https_proxy"] = proxyUrl;
+            }
             Process.Start(psi);
         }
 
@@ -682,64 +575,49 @@ namespace AmzPilot
         }
 
         /// <summary>异步查询服务状态（UI 线程绝不能同步等网络）。</summary>
-        public static async Task<(bool running, string error, string detail)> QueryStatusAsync()
+        /// <summary>后端是否在服务：能拿到 HTTP 响应即视为运行中（前端与 API 同在 3555）。</summary>
+        private static bool ProbeBackend(out string detail)
         {
+            detail = BackendVersionText();
             try
             {
                 using (var client = new HttpClient { Timeout = TimeSpan.FromSeconds(3) })
                 {
-                    var resp = await client.GetAsync(
-                        $"http://127.0.0.1:{ApiPort}/api/v1/status");
-                    if (!resp.IsSuccessStatusCode) return (false, null, "后端未启动");
-
-                    var json = await resp.Content.ReadAsStringAsync();
-                    var root = JsonNodeHelper.ParseObject(json);
-                    var data = JsonNodeHelper.GetSection(root, "data");
-                    bool running = JsonNodeHelper.GetBool(data, "running");
-                    string error = JsonNodeHelper.GetString(data, "last_error");
-                    var guard = JsonNodeHelper.GetSection(data, "guard");
-                    int used = JsonNodeHelper.GetInt(guard, "daily_used");
-                    int budget = JsonNodeHelper.GetInt(guard, "daily_budget");
-                    string detail = budget > 0 ? $"今日配额 {used}/{budget}" : "";
-                    return (running, error, detail);
+                    using (var resp = client.GetAsync($"http://127.0.0.1:{ApiPort}/").GetAwaiter().GetResult())
+                    {
+                        return (int)resp.StatusCode > 0;
+                    }
                 }
             }
             catch
             {
-                return (false, null, "后端未启动");
+                return false;
             }
         }
 
-        /// <summary>查询服务状态（同步版本，仅供命令行模式使用）。</summary>
+        private static string BackendVersionText()
+        {
+            try
+            {
+                var file = Path.Combine(BackendDir, "VERSION");
+                if (File.Exists(file)) return "后端 " + File.ReadAllText(file).Trim();
+            }
+            catch { }
+            return "";
+        }
+
+        /// <summary>异步查询服务状态（UI 线程绝不能同步等网络）。</summary>
+        public static Task<(bool running, string error, string detail)> QueryStatusAsync()
+        {
+            return Task.Run(() => QueryStatus());
+        }
+
+        /// <summary>查询服务状态（TCP/HTTP 探活，不依赖 v1 遗留接口）。</summary>
         public static (bool running, string error, string detail) QueryStatus()
         {
-            try
-            {
-                using (var client = new HttpClient { Timeout = TimeSpan.FromSeconds(3) })
-                {
-                    var resp = client
-                        .GetAsync($"http://127.0.0.1:{ApiPort}/api/v1/status")
-                        .GetAwaiter().GetResult();
-                    if (!resp.IsSuccessStatusCode) return (false, null, "后端未启动");
-
-                    var json = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
-                    var root = JsonNodeHelper.ParseObject(json);
-                    var data = JsonNodeHelper.GetSection(root, "data");
-                    bool running = JsonNodeHelper.GetBool(data, "running");
-                    string error = JsonNodeHelper.GetString(data, "last_error");
-                    var guard = JsonNodeHelper.GetSection(data, "guard");
-                    int used = JsonNodeHelper.GetInt(guard, "daily_used");
-                    int budget = JsonNodeHelper.GetInt(guard, "daily_budget");
-                    string detail = budget > 0 ? $"今日配额 {used}/{budget}" : "";
-                    return (running, error, detail);
-                }
-            }
-            catch
-            {
-                return (false, null, "后端未启动");
-            }
+            bool running = ProbeBackend(out var detail);
+            return (running, null, running ? detail : "后端未启动");
         }
-
         // ---------------- 版本 ----------------
 
         /// <summary>查询 GitHub 最新版本号。</summary>

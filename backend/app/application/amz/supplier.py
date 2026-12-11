@@ -22,7 +22,7 @@ from urllib.parse import quote, urlparse
 
 from sqlalchemy import func, select
 
-from app.application.amz.internal_browser import chrome_executable
+from app.application.amz import browser_runtime
 from app.application.amz.site import is_supplier_site, merged_settings, site_role
 from app.db.models.amz import (
     AmzLibraryItem,
@@ -74,63 +74,37 @@ def _settings_of(site: AmzSite) -> dict[str, Any]:
 
 
 async def _open_context(site: AmzSite) -> Any:
-    """懒启动 1688 专用持久化上下文（独立 profile，中文环境）。"""
-    global _playwright, _context
+    """懒启动 1688 专用持久化上下文（独立 profile，中文环境，MP 内置内核）。"""
+    global _context
     if _context is not None:
         return _context
 
-    from playwright.async_api import async_playwright
-
     conf = _settings_of(site)
-    kwargs: dict[str, Any] = {
-        "user_data_dir": str(_profile_dir()),
-        "headless": bool(conf.get("browser_headless", True)),
-        "locale": "zh-CN",
-        "timezone_id": "Asia/Shanghai",
-        "viewport": {"width": 1440, "height": 960},
-        "args": [
-            "--disable-blink-features=AutomationControlled",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--disable-dev-shm-usage",
-        ],
-    }
-    executable = chrome_executable()
-    if executable:
-        kwargs["executable_path"] = executable
-    if site.ua:
-        kwargs["user_agent"] = site.ua
+    proxy_url = None
     if site.proxy:
         proxies = settings.PROXY or {}
         proxy_url = proxies.get("https") or proxies.get("http")
-        if proxy_url:
-            kwargs["proxy"] = {"server": proxy_url}
 
-    _playwright = await async_playwright().start()
-    try:
-        _context = await _playwright.chromium.launch_persistent_context(**kwargs)
-    except Exception:
-        with suppress(Exception):
-            await _playwright.stop()
-        _playwright = None
-        raise
-    _context.set_default_timeout(60000)
-    logger.info("[amz-1688] 内置浏览器已启动（profile=%s）", _profile_dir())
+    _context = await browser_runtime.open_persistent_context(
+        _profile_dir(),
+        headless=bool(conf.get("browser_headless", True)),
+        locale="zh-CN",
+        timezone="Asia/Shanghai",
+        proxy=proxy_url,
+        user_agent=site.ua or None,
+    )
+    logger.info("[amz-1688] CloakBrowser 已启动（profile=%s）", _profile_dir())
     return _context
 
 
 async def close_browser() -> None:
     """进程退出或配置切换时关闭 1688 上下文。"""
-    global _playwright, _context
-    context, playwright = _context, _playwright
+    global _context
+    context = _context
     _context = None
-    _playwright = None
     if context is not None:
         with suppress(Exception):
             await context.close()
-    if playwright is not None:
-        with suppress(Exception):
-            await playwright.stop()
 
 
 def _cookie_items(cookie: str) -> list[dict[str, Any]]:

@@ -16,14 +16,18 @@ python build.py --bump --backend-package --browser-package   # 版本+1，出后
 python build.py --shell                                       # 只在 <Version> 变化时才需要
 ```
 
-Release 需要四个资产（外壳按 `releases/latest` 解析，四个都必须挂在最新 tag 上）：
+Release 需要三个资产（外壳按 `releases/latest` 解析，三个都必须挂在最新 tag 上）：
 
 | 资产 | 内容 | 何时重发 |
 | --- | --- | --- |
-| `AmzPilot.exe` | .NET Framework 4.8 WinForms 外壳（约 48 KB，内置自更新） | 外壳代码变化时 |
+| `AmzPilot.exe` | .NET Framework 4.8 WinForms 外壳（约 48 KB，内置自更新、托盘常驻） | 外壳代码变化时 |
 | `AmzPilot-backend.zip` | 后端 + `frontend/dist` + `VERSION`/`DEPS_VERSION` | 每次修复 |
 | `AmzPilot-deps.zip` | 第三方依赖（`Lib/site-packages/...`） | 依赖变化时 |
-| `browsers.zip` | Playwright Chromium（`<版本目录>/chrome-win64/chrome.exe`） | 内核升级时 |
+
+**浏览器不要自己造**：采集用的是 MoviePilot 自带浏览器栈 `cloakbrowser`（定制反检测 Chromium）。
+内核由后端首次使用时自动下载并缓存到 `data\cloakbrowser`（外壳注入 `CLOAKBROWSER_CACHE_DIR`
+与 `HTTP(S)_PROXY`），启动走 `cloakbrowser.launch_persistent_context(_async)`，
+不再自建 `executable_path`、不再常驻 CDP 9222。`build.py --browser-package` 只在需要离线镜像时手动用。
 
 ## 发行版运行时布局（外壳 `dotnet_shell/Runtime.cs`）
 
