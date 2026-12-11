@@ -540,6 +540,33 @@ namespace AmzPilot
                             AppendLog("[面板] " + step);
                         }
                     }
+                    else
+                    {
+                        // exe 只构建一次：每次启动服务前对一下远端版本，有新版就换后端包，
+                        // 否则用户装了新 exe 却一直在跑旧的 amzpilot。
+                        try
+                        {
+                            AppendLog("[面板] 检查 amzpilot 版本…");
+                            var latest = Runtime.FetchLatestVersion().GetAwaiter().GetResult();
+                            var current = Runtime.CurrentVersion;
+                            if (latest != null && Runtime.IsNewer(latest, current))
+                            {
+                                AppendLog($"[面板] 发现新版本 v{latest}（当前 v{current}），正在更新…");
+                                foreach (var step in Runtime.UpdateBackend("latest"))
+                                {
+                                    AppendLog("[面板] " + step);
+                                }
+                            }
+                            else if (latest != null)
+                            {
+                                AppendLog($"[面板] 已是最新版本 v{current}");
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            AppendLog("[面板] 版本检查失败（继续用本地版本）：" + ex.Message);
+                        }
+                    }
                     var py = Runtime.FindPython();
                     var entry = Runtime.FindBackendEntry();
                     if (py == null || entry == null)
