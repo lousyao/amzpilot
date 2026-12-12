@@ -8,12 +8,13 @@ V2 先复用 V1 已采集到的本地商品快照 ``backend/data/amz_catalog.db`
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import time
 from collections import OrderedDict
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal, Optional
+from typing import Any, Callable, Literal, Optional
 from urllib.parse import urlparse
 
 import httpx
@@ -28,6 +29,7 @@ from app.runtime.settings import get_runtime_setting
 from app.schemas.token import TokenPayload
 
 router = ResponseAPIRouter()
+logger = logging.getLogger(__name__)
 
 
 def _config_dir() -> Path:
@@ -62,7 +64,12 @@ _IMAGE_CACHE_MAX = 240
 # 推荐分区短缓存：四个分区各查一次索引，切页频繁时不重复打库；采集增量仍能在一分钟内看到
 _HOME_CACHE: dict[tuple[int, int], tuple[float, dict[str, Any]]] = {}
 _SOURCES_CACHE: dict[int, tuple[float, list[dict[str, Any]]]] = {}
+# 详情页横滑三区块短缓存：同一 ASIN 反复打开/来回跳转时不重复打库
+_RELATED_CACHE: dict[tuple[str, int, int], tuple[float, dict[str, Any]]] = {}
+# 细分类目 -> asin 集合（137 万行关系表，一次 DISTINCT 约 130ms），按节点短缓存
+_NODE_ASINS_CACHE: dict[tuple[str, int], tuple[float, list[str]]] = {}
 _AMZ_VIEW_CACHE_TTL = 60.0
+_NODE_ASINS_TTL = 300.0
 
 
 def _home_key(site_id: int, limit: int) -> tuple[int, int]:
@@ -123,13 +130,21 @@ def _row_to_product(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-def _connect_user() -> Optional[sqlite3.Connection]:
-    """只读打开 MP 主库；文件不存在时返回 None。"""
+def _connect_user(budget: float | None = None) -> Optional[sqlite3.Connection]:
+    """只读打开 MP 主库；文件不存在时返回 None。
+
+    :param budget: 单条查询的秒数上限；None 表示按原行为跑完。小库查询正常几十毫秒，
+        但主库近 700MB 时首次读索引页偶尔会拖到几十秒，这条通道给详情页横滑区块兜底，
+        超时抛 ``interrupted``，调用方降级为空区块而不是把请求挂住。
+    """
     path = _user_db_path()
     if not path.exists():
         return None
-    conn = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+    conn = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=5.0)
     conn.row_factory = sqlite3.Row
+    if budget:
+        deadline = time.monotonic() + budget
+        conn.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 20000)
     return conn
 
 
@@ -601,6 +616,7 @@ def _query_products(
     site_id: Optional[int] = None,
     tables: tuple[str, str] = ("amz_products", "amz_product_categories"),
     dedupe: bool = True,
+    require_image: bool = True,
 ) -> list[dict[str, Any]]:
     """按可选大类筛选商品；同一 ASIN 可能在多个子类目出现，这里去重。
 
@@ -608,9 +624,14 @@ def _query_products(
     需要时把 tables 传成 ("products", "product_categories") 即可复用。
     amz_products 对 (site_id, asin) 唯一，未关联类目时可以关掉 dedupe，
     否则 GROUP BY 会退化成全表扫描 + 临时 B 树排序（实测 19 万行要 100 秒以上）。
+
+    ``require_image=False`` 时不把 image_url/title 写进 WHERE：这两个条件没有索引，
+    会让 28 万行商品表的排序退化成全表扫描（首页四个分区合计 40 秒以上）。
     """
     products_table, categories_table = tables
-    clauses = ["p.image_url IS NOT NULL", "p.image_url <> ''", "p.title IS NOT NULL"]
+    clauses: list[str] = []
+    if require_image:
+        clauses.extend(["p.image_url IS NOT NULL", "p.image_url <> ''", "p.title IS NOT NULL"])
     if where:
         clauses.append(where)
     if site_id is not None:
@@ -664,7 +685,7 @@ def home(
                 "title": "热销推荐",
                 "subtitle": "按评价数量排序的真实采集商品",
                 "products": _query_products(
-                    conn, "p.reviews > 0", "p.reviews DESC", limit, site_id=site_id, dedupe=False
+                    conn, "p.reviews > 0", "p.reviews DESC", limit, site_id=site_id, dedupe=False, require_image=False
                 ),
             },
             {
@@ -678,6 +699,7 @@ def home(
                     limit,
                     site_id=site_id,
                     dedupe=False,
+                    require_image=False,
                 ),
             },
             {
@@ -691,6 +713,7 @@ def home(
                     limit,
                     site_id=site_id,
                     dedupe=False,
+                    require_image=False,
                 ),
             },
             {
@@ -704,15 +727,14 @@ def home(
                     limit,
                     site_id=site_id,
                     dedupe=False,
+                    require_image=False,
                 ),
             },
         ]
-        # COUNT(DISTINCT asin) 在 19 万行上要 100 秒以上，这里依赖唯一约束直接用 COUNT(*)
+        # COUNT(DISTINCT asin) 在 19 万行上要 100 秒以上，这里依赖唯一约束直接用 COUNT(*)；
+        # image_url 过滤没有索引，会把 28 万行的统计拖到 170ms 以上，前端已按图缺失兜底。
         total = conn.execute(
-            """
-            SELECT COUNT(*) FROM amz_products
-            WHERE site_id = ? AND image_url IS NOT NULL AND image_url <> ''
-            """,
+            "SELECT COUNT(*) FROM amz_products WHERE site_id = ?",
             (site_id,),
         ).fetchone()[0]
     payload = {"sections": sections, "source": "amz-products", "site_id": site_id, "total": total}
@@ -873,7 +895,11 @@ def product_related(
     - ``similar``：同节点、价格在本品 ±40% 区间的商品
     """
     keyword = asin.strip().upper()
-    conn = _connect_user()
+    cache_key = (keyword, int(site_id or 0), int(limit))
+    cached = _RELATED_CACHE.get(cache_key)
+    if cached and time.monotonic() - cached[0] < _AMZ_VIEW_CACHE_TTL:
+        return cached[1]
+    conn = _connect_user(budget=15.0)
     if conn is None:
         return {"variants": {}, "ads": [], "similar": []}
 
@@ -890,94 +916,137 @@ def product_related(
             "url": row["product_url"] or f"https://www.amazon.com/dp/{row['asin']}",
         }
 
-    with conn:
-        site = site_id
-        base = conn.execute(
-            "SELECT site_id, price FROM amz_products WHERE asin = ? ORDER BY last_seen DESC LIMIT 1",
-            (keyword,),
-        ).fetchone()
-        if not site:
-            site = base["site_id"] if base else 1
+    try:
+            with conn:
+                site = site_id
+                base = conn.execute(
+                    "SELECT site_id, price FROM amz_products WHERE asin = ? ORDER BY last_seen DESC LIMIT 1",
+                    (keyword,),
+                ).fetchone()
+            if not site:
+                site = base["site_id"] if base else 1
 
-        variants: dict[str, Any] = {}
-        drow = conn.execute(
-            "SELECT detail_json FROM amz_product_details WHERE asin = ? AND site_id = ? "
-            "ORDER BY fetched_at DESC, id DESC LIMIT 1",
-            (keyword, site),
-        ).fetchone()
-        if drow and drow["detail_json"]:
-            try:
-                detail_payload = json.loads(drow["detail_json"])
-            except (TypeError, ValueError):
-                detail_payload = {}
-            raw = (detail_payload or {}).get("variations") or {}
-            raw_items = raw.get("items") or []
-            if raw_items:
-                items: list[dict[str, Any]] = []
-                for item in raw_items[:24]:
-                    sub = conn.execute(
-                        "SELECT asin, title, image_url, price, product_url FROM amz_products "
-                        "WHERE asin = ? AND site_id = ? ORDER BY last_seen DESC LIMIT 1",
-                        (item.get("asin"), site),
-                    ).fetchone()
-                    items.append(
-                        {
-                            "asin": item.get("asin") or "",
-                            "values": item.get("values") or [],
-                            "selected": bool(item.get("selected")),
-                            "title": (sub["title"] if sub else "") or "",
-                            "image_url": (sub["image_url"] if sub else "")
-                            or f"https://images-na.ssl-images-amazon.com/images/P/{item.get('asin')}.01._SCLZZZZZZZ_.jpg",
-                            "price": sub["price"] if sub else None,
-                            "url": (sub["product_url"] if sub else "")
-                            or f"https://www.amazon.com/dp/{item.get('asin')}",
-                        }
+            variants: dict[str, Any] = {}
+            drow = conn.execute(
+                "SELECT detail_json FROM amz_product_details WHERE asin = ? AND site_id = ? "
+                "ORDER BY fetched_at DESC, id DESC LIMIT 1",
+                (keyword, site),
+            ).fetchone()
+            if drow and drow["detail_json"]:
+                try:
+                    detail_payload = json.loads(drow["detail_json"])
+                except (TypeError, ValueError):
+                    detail_payload = {}
+                raw = (detail_payload or {}).get("variations") or {}
+                raw_items = raw.get("items") or []
+                if raw_items:
+                    # 变体最多 24 条，逐条查 amz_products 会打 24 次库；一次 IN 查询取齐。
+                    wanted = [str(item.get("asin") or "") for item in raw_items[:24]]
+                    wanted = [value for value in dict.fromkeys(wanted) if value]
+                    sub_map: dict[str, Any] = {}
+                    if wanted:
+                        placeholders = ",".join("?" for _ in wanted)
+                        for sub in conn.execute(
+                            f"SELECT asin, title, image_url, price, product_url FROM amz_products "
+                            f"WHERE site_id = ? AND asin IN ({placeholders}) "
+                            f"ORDER BY last_seen DESC",
+                            (site, *wanted),
+                        ).fetchall():
+                            sub_map.setdefault(sub["asin"], sub)
+                    items: list[dict[str, Any]] = []
+                    for item in raw_items[:24]:
+                        sub = sub_map.get(str(item.get("asin") or ""))
+                        items.append(
+                            {
+                                "asin": item.get("asin") or "",
+                                "values": item.get("values") or [],
+                                "selected": bool(item.get("selected")),
+                                "title": (sub["title"] if sub else "") or "",
+                                "image_url": (sub["image_url"] if sub else "")
+                                or f"https://images-na.ssl-images-amazon.com/images/P/{item.get('asin')}.01._SCLZZZZZZZ_.jpg",
+                                "price": sub["price"] if sub else None,
+                                "url": (sub["product_url"] if sub else "")
+                                or f"https://www.amazon.com/dp/{item.get('asin')}",
+                            }
+                        )
+                    variants = {
+                        "dimensions": raw.get("dimensions") or [],
+                        "count": len(items),
+                        "items": items,
+                    }
+
+            node = conn.execute(
+                "SELECT node_id FROM amz_product_categories WHERE asin = ? AND site_id = ? "
+                "ORDER BY level DESC, is_direct DESC LIMIT 1",
+                (keyword, site),
+            ).fetchone()
+            ads: list[dict[str, Any]] = []
+            similar: list[dict[str, Any]] = []
+            if node and node["node_id"]:
+                # 不能把「节点 -> amz_products」写成 JOIN：SQLite 会选 (site_id) 前缀索引，
+                # 先按站点扫 28 万行商品再回连类目，单次要 80s 以上。
+                # 拆成「先取节点内 asin（走 (site_id,node_id) 覆盖索引），再按 asin IN 点查」。
+                node_key = (str(node["node_id"]), site)
+                node_hit = _NODE_ASINS_CACHE.get(node_key)
+                if node_hit and time.monotonic() - node_hit[0] < _NODE_ASINS_TTL:
+                    node_asins = node_hit[1]
+                else:
+                    node_asins = [
+                        row["asin"]
+                        for row in conn.execute(
+                            "SELECT DISTINCT asin FROM amz_product_categories "
+                            "WHERE node_id = ? AND site_id = ? AND asin <> ? LIMIT 400",
+                            (node["node_id"], site, keyword),
+                        ).fetchall()
+                    ]
+                    _NODE_ASINS_CACHE[node_key] = (time.monotonic(), node_asins)
+                    if len(_NODE_ASINS_CACHE) > 512:
+                        _NODE_ASINS_CACHE.clear()
+                pool: list[dict[str, Any]] = []
+                if node_asins:
+                    placeholders = ",".join("?" for _ in node_asins)
+                    rows = conn.execute(
+                        "SELECT asin, title, image_url, price, rating, reviews, "
+                        "bsr_root, bsr_sub, product_url FROM amz_products "
+                        f"WHERE site_id = ? AND asin IN ({placeholders})",
+                        (site, *node_asins),
+                    ).fetchall()
+                    # 同 ASIN 可能有多条（不同 last_seen），只保留最新一条。
+                    dedup: dict[str, Any] = {}
+                    for row in rows:
+                        dedup.setdefault(row["asin"], row)
+                    pool = [_card(row) for row in dedup.values()]
+                    pool.sort(
+                        key=lambda item: (
+                            item["bsr_sub"] is None,
+                            item["bsr_sub"] or 0,
+                            -(item["rating"] or 0),
+                        )
                     )
-                variants = {
-                    "dimensions": raw.get("dimensions") or [],
-                    "count": len(items),
-                    "items": items,
-                }
+                ads = pool[:limit]
+                base_price = base["price"] if base else None
+                if base_price:
+                    low, high = base_price * 0.6, base_price * 1.6
+                    similar = [item for item in pool if item.get("price") and low <= item["price"] <= high][:limit]
+                if not similar:
+                    similar = pool[:limit]
 
-        node = conn.execute(
-            "SELECT node_id FROM amz_product_categories WHERE asin = ? AND site_id = ? "
-            "ORDER BY level DESC, is_direct DESC LIMIT 1",
-            (keyword, site),
-        ).fetchone()
-        ads: list[dict[str, Any]] = []
-        similar: list[dict[str, Any]] = []
-        if node and node["node_id"]:
-            rows = conn.execute(
-                """
-                SELECT p.asin, p.title, p.image_url, p.price, p.rating, p.reviews,
-                       p.bsr_root, p.bsr_sub, p.product_url
-                FROM (
-                    SELECT DISTINCT asin
-                    FROM amz_product_categories
-                    WHERE node_id = ? AND site_id = ? AND asin <> ?
-                ) c
-                JOIN amz_products p ON p.asin = c.asin AND p.site_id = ?
-                ORDER BY (p.bsr_sub IS NULL), p.bsr_sub ASC, p.rating DESC
-                LIMIT ?
-                """,
-                (node["node_id"], site, keyword, site, max(limit, 20)),
-            ).fetchall()
-            pool = [_card(row) for row in rows]
-            ads = pool[:limit]
-            base_price = base["price"] if base else None
-            if base_price:
-                low, high = base_price * 0.6, base_price * 1.6
-                similar = [item for item in pool if item.get("price") and low <= item["price"] <= high][:limit]
-            if not similar:
-                similar = pool[:limit]
+    except sqlite3.Error as err:
+        # 查询超时/锁等待时宁可让三排留空，也不要把整页拖住。
+        logger.warning("[amz] related 查询失败 %s: %s", keyword, err)
+        return {"variants": {}, "ads": [], "similar": []}
 
-    return {
+    payload = {
         "site_id": site,
         "node_id": node["node_id"] if node else "",
         "variants": variants,
         "ads": ads,
         "similar": similar,
     }
+    _RELATED_CACHE[cache_key] = (time.monotonic(), payload)
+    if len(_RELATED_CACHE) > 256:
+        _RELATED_CACHE.clear()
+    return payload
 
 
 @router.get("/products/{asin}/trend", summary="Amazon 单品历史走势")
