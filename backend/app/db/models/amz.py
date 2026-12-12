@@ -166,6 +166,9 @@ class AmzProductCategory(Base):
     __table_args__ = (
         UniqueConstraint("site_id", "asin", "node_id", name="uq_amz_product_category"),
         Index("ix_amz_product_category_node", "site_id", "node_id"),
+        # 详情卡片按「站点 + ASIN」取类目：没有它优化器会误选 is_direct 单列索引，
+        # 在百万行表上退化成全表扫描（实测冷查询 24 秒）。
+        Index("ix_amz_product_categories_site_asin", "site_id", "asin"),
     )
 
 

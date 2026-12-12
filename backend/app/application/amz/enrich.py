@@ -989,6 +989,15 @@ async def enrich_detail(detail_id: int) -> dict[str, Any]:
     try:
         html = await _fetch_detail(site_config, asin)
         parsed = parse_detail_html(html, asin)
+        # 风控空页 / 页面异常时解析出来的是"有壳无肉"：标题在、价格与 BSR 全空。
+        # 这种结果不能标 ready，否则会写进一条空快照把 K 线打断，且 24 小时内不再重试。
+        if (
+            parsed.get("price") in (None, 0)
+            and parsed.get("bsr_root") in (None, 0)
+            and not parsed.get("bullets")
+            and not parsed.get("aplus_blocks")
+        ):
+            raise RuntimeError("详情页无有效商品数据（价格/BSR/五点/A+ 全空，疑似风控空页）")
         review_items, review_status, review_error = ([], "skipped", "")
         if parsed.get("reviews") and parsed["reviews"] > 0:
             review_items, review_status, review_error = await _fetch_reviews(site_config, asin)
@@ -1113,7 +1122,26 @@ async def process_detail_queue(limit: int = 4) -> dict[str, Any]:
                 )
                 .values(status="pending", last_error="采集进程中断，已重新排队")
             )
+            # 到期刷新：ready 只是"这一轮拿完了"，next_refresh_at 到了必须重新入队，
+            # 否则详情永远停在首次采集、K 线（detail 快照）再也不会新增一天的曲线。
+            refreshed = await db.execute(
+                update(AmzProductDetail)
+                .where(
+                    AmzProductDetail.status == "ready",
+                    AmzProductDetail.next_refresh_at.is_not(None),
+                    AmzProductDetail.next_refresh_at <= datetime.now(),
+                    AmzProductDetail.attempts < 3,
+                )
+                .values(
+                    status="pending",
+                    queue_source="refresh",
+                    queued_at=datetime.now(),
+                    attempts=0,
+                    last_error="",
+                )
+            )
             await db.commit()
+            due_refresh = refreshed.rowcount or 0
             rows = (
                 await db.execute(
                     select(AmzProductDetail)
@@ -1132,7 +1160,12 @@ async def process_detail_queue(limit: int = 4) -> dict[str, Any]:
             results.append(await enrich_detail(detail_id))
             # 串行 + 间隔抖动：连续打开详情页太快容易触发风控。
             await asyncio.sleep(6 + random.random() * 4)
-        return {"status": "ok", "processed": len(results), "results": results}
+        return {
+            "status": "ok",
+            "processed": len(results),
+            "due_refresh": due_refresh,
+            "results": results,
+        }
 
 
 async def queue_detail(

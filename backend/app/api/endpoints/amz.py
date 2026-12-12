@@ -246,16 +246,23 @@ def _user_category_path(
     return names
 
 
-def _detail_from_user(asin: str) -> Optional[dict[str, Any]]:
+def _detail_from_user(asin: str, site_id: int | None = None) -> Optional[dict[str, Any]]:
     """MP 主库兜底：新采集入库但还没进 V1 快照的商品。"""
     conn = _connect_user()
     if conn is None:
         return None
     with conn:
-        row = conn.execute(
-            "SELECT * FROM amz_products WHERE asin = ? ORDER BY last_seen DESC LIMIT 1",
-            (asin,),
-        ).fetchone()
+        if site_id:
+            row = conn.execute(
+                "SELECT * FROM amz_products WHERE asin = ? AND site_id = ? "
+                "ORDER BY last_seen DESC LIMIT 1",
+                (asin, site_id),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT * FROM amz_products WHERE asin = ? ORDER BY last_seen DESC LIMIT 1",
+                (asin,),
+            ).fetchone()
         if row is None:
             return None
         tree_rows = conn.execute(
@@ -312,26 +319,38 @@ def _detail_from_user(asin: str) -> Optional[dict[str, Any]]:
         }
 
 
-def _detail_extra(asin: str) -> dict[str, Any]:
+def _detail_extra(asin: str, site_id: int | None = None) -> dict[str, Any]:
     """读取 v2 商品详情表：A+、五点、描述、评论与队列状态。
 
     V1 快照没有这些字段；推荐/自选库点击时用这里合并，避免前端看到详情页
-    只有榜单浅字段。
+    只有榜单浅字段。同一 ASIN 可能同时存在多个站点（如 US / CA 价格不同），
+    传入 ``site_id`` 时只取该站点的那一条。
     """
     conn = _connect_user()
     if conn is None:
         return {}
     with conn:
         try:
-            row = conn.execute(
-                """
-                SELECT * FROM amz_product_details
-                WHERE asin = ?
-                ORDER BY fetched_at DESC, id DESC
-                LIMIT 1
-                """,
-                (asin,),
-            ).fetchone()
+            if site_id:
+                row = conn.execute(
+                    """
+                    SELECT * FROM amz_product_details
+                    WHERE asin = ? AND site_id = ?
+                    ORDER BY fetched_at DESC, id DESC
+                    LIMIT 1
+                    """,
+                    (asin, site_id),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT * FROM amz_product_details
+                    WHERE asin = ?
+                    ORDER BY fetched_at DESC, id DESC
+                    LIMIT 1
+                    """,
+                    (asin,),
+                ).fetchone()
         except sqlite3.OperationalError:
             return {}
     if row is None:
@@ -377,7 +396,7 @@ def _detail_extra(asin: str) -> dict[str, Any]:
     }
 
 
-def _peer_stats(asin: str) -> dict[str, Any]:
+def _peer_stats(asin: str, site_id: int | None = None) -> dict[str, Any]:
     """同类竞品数量：同一最深层类目节点下，本地已采集的 ASIN 数。
 
     不额外发请求，只用已经采到的类目关系，所以是「本地样本」口径：
@@ -389,16 +408,28 @@ def _peer_stats(asin: str) -> dict[str, Any]:
         return {}
     with conn:
         try:
-            node = conn.execute(
-                """
-                SELECT node_id, category_name, level
-                FROM amz_product_categories
-                WHERE asin = ?
-                ORDER BY level DESC, is_direct DESC
-                LIMIT 1
-                """,
-                (asin,),
-            ).fetchone()
+            if site_id:
+                node = conn.execute(
+                    """
+                    SELECT node_id, category_name, level
+                    FROM amz_product_categories
+                    WHERE asin = ? AND site_id = ?
+                    ORDER BY level DESC, is_direct DESC
+                    LIMIT 1
+                    """,
+                    (asin, site_id),
+                ).fetchone()
+            else:
+                node = conn.execute(
+                    """
+                    SELECT node_id, category_name, level
+                    FROM amz_product_categories
+                    WHERE asin = ?
+                    ORDER BY level DESC, is_direct DESC
+                    LIMIT 1
+                    """,
+                    (asin,),
+                ).fetchone()
             if node is None or not node["node_id"]:
                 return {}
             peer_count = conn.execute(
@@ -746,12 +777,19 @@ def _cached_sources(site_id: int) -> Optional[list[dict[str, Any]]]:
 @router.get("/products/{asin}", summary="Amazon 单品详情")
 def product_detail(
     asin: str,
+    site_id: int | None = Query(default=None, ge=1, description="按站点取值，缺省取最新一条"),
     _: TokenPayload = Depends(verify_token),
 ) -> Any:
-    """单品详情：先用 V1 完整快照，再用 MP 主库兜底。"""
+    """单品详情：先用 V1 完整快照，再用 MP 主库兜底。
+
+    同一 ASIN 在 US / CA 等站点价格与 BSR 完全不同，前端应带 ``site_id``，
+    否则会拿到别的站点最新抓的那一条（例如美国卡片显示加元价）。
+    """
     keyword = asin.strip().upper()
-    detail = _detail_from_catalog(keyword) or _detail_from_user(keyword)
-    extra = _detail_extra(keyword)
+    detail = (_detail_from_catalog(keyword) if site_id in (None, 1) else None) or _detail_from_user(
+        keyword, site_id
+    )
+    extra = _detail_extra(keyword, site_id)
     if detail is None and extra:
         # 商品刚加入商品库、榜单还没收录时，详情可能已由队列抓完；先返回可用详情。
         detail = {
@@ -802,7 +840,7 @@ def product_detail(
             value = extra.get(key)
             if value not in (None, "", [], {}):
                 detail[key] = value
-    detail.update(_peer_stats(keyword))
+    detail.update(_peer_stats(keyword, site_id))
     return detail
 
 

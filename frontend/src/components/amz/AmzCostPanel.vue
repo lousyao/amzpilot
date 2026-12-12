@@ -20,6 +20,7 @@ import {
 
 const props = defineProps<{
   asin: string
+  title?: string | null
   priceUsd?: number | null
 }>()
 
@@ -48,8 +49,25 @@ const libraryLabel = computed(() => {
 const imageSearchUrl = computed(
   () => `https://s.1688.com/youyuan/index.htm?tab=imageSearch`,
 )
-const keywordUrl = computed(
-  () => `https://s.1688.com/selloffer/offer_search.htm?keywords=${encodeURIComponent(props.asin)}`,
+/**
+ * 1688 文本搜索的关键词：ASIN 是亚马逊的商品编码，1688 上没有这个编号，
+ * 拿它去搜必然搜不到东西。这里从亚马逊标题剥出可检索的词，取前 10 个。
+ */
+const searchKeyword = computed(() => {
+  const raw = (props.title || '').trim()
+  if (!raw) return ''
+  const cleaned = raw
+    .replace(/[（(][^)）]*[)）]/g, ' ')
+    .replace(/["'’“”]/g, ' ')
+    .replace(/[,，、;；:：|/\\]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return cleaned.split(' ').filter(Boolean).slice(0, 10).join(' ')
+})
+const keywordUrl = computed(() =>
+  searchKeyword.value
+    ? `https://s.1688.com/selloffer/offer_search.htm?keywords=${encodeURIComponent(searchKeyword.value)}`
+    : '',
 )
 
 const grossMargin = computed(() => {
@@ -209,8 +227,15 @@ watch(
         <VChip size="x-small" variant="tonal" :href="imageSearchUrl" target="_blank" rel="noreferrer">
           打开 1688 图搜
         </VChip>
-        <VChip size="x-small" variant="tonal" :href="keywordUrl" target="_blank" rel="noreferrer">
-          按 ASIN 搜 1688
+        <VChip
+          v-if="keywordUrl"
+          size="x-small"
+          variant="tonal"
+          :href="keywordUrl"
+          target="_blank"
+          rel="noreferrer"
+        >
+          按标题搜 1688
         </VChip>
       </div>
     </div>

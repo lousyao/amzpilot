@@ -205,7 +205,7 @@ async function load() {
   trend.value = null
   try {
     const [detail, history, revisionList] = await Promise.all([
-      getAmzProductDetail(asin),
+      getAmzProductDetail(asin, siteStore.siteId || undefined),
       getAmzProductTrend(asin, 200),
       getAmzProductRevisions(asin, 100).catch(() => ({ items: [] as AmzRevisionItem[] })),
     ])
@@ -342,7 +342,7 @@ watch(
         </div>
 
         <div class="amz-detail__section">
-          <AmzCostPanel :asin="view.asin" :price-usd="view.price" @updated="load" />
+          <AmzCostPanel :asin="view.asin" :title="view.title" :price-usd="view.price" @updated="load" />
         </div>
 
         <div v-if="view.categories?.length" class="amz-detail__section">

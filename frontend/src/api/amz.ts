@@ -504,8 +504,9 @@ export function getAmzDiscover(category: string, page = 1, count = 30, sort: Amz
   return api.get<AmzDiscoverResponse>(`/amz/discover?${params.toString()}`)
 }
 
-export function getAmzProductDetail(asin: string) {
-  return api.get<AmzProductDetail>(`/amz/products/${encodeURIComponent(asin)}`)
+export function getAmzProductDetail(asin: string, siteId?: number) {
+  const query = siteId ? `?site_id=${siteId}` : ''
+  return api.get<AmzProductDetail>(`/amz/products/${encodeURIComponent(asin)}${query}`)
 }
 
 export function getAmzProductTrend(asin: string, limit = 200, rangeDays = 0) {
