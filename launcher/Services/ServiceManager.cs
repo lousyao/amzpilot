@@ -300,36 +300,45 @@ namespace AmzPilot.Services
 
                 // 先走后端自己的关闭接口（AmzPilot 后端提供 POST /api/v1/shutdown）：
                 // CreateNoWindow 启动的进程没有控制台，Ctrl+Break 附加不上，HTTP 停止才是优雅路径。
-                if (RequestShutdown())
+                string shutdownError = RequestShutdownStatus();
+                if (shutdownError == null)
                 {
                     graceful = p.WaitForExit(GracefulExitTimeoutMs);
                     if (graceful) log.Info("停止后端: 关闭接口已响应，进程退出完成");
-                }
-
-                // 兜底：附加控制台发 Ctrl+Break（进程有控制台时生效），再给一段宽限
-                if (!graceful && AttachConsole((uint)p.Id))
-                {
-                    log.Info("停止后端: 已附加控制台 (PID " + p.Id + ")");
-                    SetConsoleCtrlHandler(ConsoleCtrlHandlerProc, true);
-
-                    GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, 0);
-                    graceful = p.WaitForExit(GracefulExitTimeoutMs);
-
-                    if (!graceful)
-                    {
-                        GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, 0);
-                        graceful = p.WaitForExit(GracefulExitRetryMs);
-                    }
-
-                    FreeConsole();
-                    Thread.Sleep(500);
-                    SetConsoleCtrlHandler(ConsoleCtrlHandlerProc, false);
-                    if (graceful) log.Info("停止后端: Ctrl+Break 后优雅退出完成");
-                    else log.Warn("停止后端: 两次信号后仍未退出，转强制结束");
+                    else log.Warn("停止后端: 关闭接口已响应，但 " + GracefulExitTimeoutMs / 1000 + " 秒内未退出，转 Ctrl+Break");
                 }
                 else
                 {
-                    log.Warn("停止后端: 附加控制台失败 (错误码 " + Marshal.GetLastWin32Error() + ")，转强制结束");
+                    log.Warn("停止后端: 关闭接口未响应（" + shutdownError + "），转 Ctrl+Break");
+                }
+
+                // 兜底：附加控制台发 Ctrl+Break（进程有控制台时生效），再给一段宽限
+                if (!graceful)
+                {
+                    if (AttachConsole((uint)p.Id))
+                    {
+                        log.Info("停止后端: 已附加控制台 (PID " + p.Id + ")");
+                        SetConsoleCtrlHandler(ConsoleCtrlHandlerProc, true);
+
+                        GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, 0);
+                        graceful = p.WaitForExit(GracefulExitTimeoutMs);
+
+                        if (!graceful)
+                        {
+                            GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, 0);
+                            graceful = p.WaitForExit(GracefulExitRetryMs);
+                        }
+
+                        FreeConsole();
+                        Thread.Sleep(500);
+                        SetConsoleCtrlHandler(ConsoleCtrlHandlerProc, false);
+                        if (graceful) log.Info("停止后端: Ctrl+Break 后优雅退出完成");
+                        else log.Warn("停止后端: 两次信号后仍未退出，转强制结束");
+                    }
+                    else
+                    {
+                        log.Warn("停止后端: 附加控制台失败 (错误码 " + Marshal.GetLastWin32Error() + ")，转强制结束");
+                    }
                 }
 
                 if (!graceful)
@@ -419,7 +428,12 @@ namespace AmzPilot.Services
         }
 
         /// <summary>调用后端关闭接口（POST /api/v1/shutdown）；不可达时返回 false。</summary>
-        private static bool RequestShutdown()
+        /// <summary>
+        /// 调后端自己的关闭接口（POST /api/v1/shutdown），成功返回 null，失败返回原因。
+        /// 后端收到后按 MP 的 request_shutdown 发布协作停止标志，Uvicorn 正常关闭
+        /// （插件、消息队列、数据库、浏览器全部有序收尾），这是首选优雅路径。
+        /// </summary>
+        private static string RequestShutdownStatus()
         {
             try
             {
@@ -429,12 +443,13 @@ namespace AmzPilot.Services
                     var resp = client
                         .PostAsync("http://127.0.0.1:" + AppSettings.Current.BackendPort + "/api/v1/shutdown", content)
                         .GetAwaiter().GetResult();
-                    return resp.IsSuccessStatusCode;
+                    if (resp.IsSuccessStatusCode) return null;
+                    return "HTTP " + (int)resp.StatusCode;
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                return false;
+                return ex.GetBaseException().Message;
             }
         }
 

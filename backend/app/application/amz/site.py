@@ -7,13 +7,18 @@ Amazon 站点配置与请求参数。
 
 from __future__ import annotations
 
-from typing import Any, Optional
+import asyncio
+from typing import Any, Awaitable, Callable, Optional
 
 from sqlalchemy import Integer, cast, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.amz import AmzCategory, AmzProduct, AmzRun, AmzSite
 from app.runtime.config import settings
+
+# 站点种子落库串行化：开屏时多个接口会同时 ensure 同一 marketplace
+_ENSURE_SITE_LOCK = asyncio.Lock()
 
 DEFAULT_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -146,35 +151,64 @@ def normalize_base_url(value: str) -> str:
     return value.strip().rstrip("/")
 
 
+async def _ensure_site(
+    db: AsyncSession,
+    marketplace: str,
+    factory: Callable[[], AmzSite],
+) -> AmzSite:
+    """按 marketplace 幂等落站点记录。
+
+    amz_sites.marketplace 有唯一约束，而「站点列表 / 三库 / 搜索 / 成本 / 采集」
+    多个入口会在开屏时并发调用 ensure_*：先查后插的窗口里两个协程都可能查空，
+    后插入的那个会撞 UNIQUE 约束把整个请求打成 500（前端表现为「站点不存在」）。
+    这里用进程内锁串行化，并对并发插入撞约束的情况回滚后复读。
+    """
+    async with _ENSURE_SITE_LOCK:
+        existing = (
+            await db.execute(select(AmzSite).where(AmzSite.marketplace == marketplace))
+        ).scalars().first()
+        if existing:
+            return existing
+        site = factory()
+        db.add(site)
+        try:
+            await db.commit()
+        except IntegrityError:
+            # 另一路请求刚刚插入同一 marketplace：回滚后按既有记录返回，不算失败
+            await db.rollback()
+            found = (
+                await db.execute(select(AmzSite).where(AmzSite.marketplace == marketplace))
+            ).scalars().first()
+            if found:
+                return found
+            raise
+        await db.refresh(site)
+        return site
+
+
 async def ensure_default_site(db: AsyncSession) -> AmzSite:
     """确保美国站存在，首次启动时自动落一条可编辑的站点记录。"""
-    existing = (
-        await db.execute(select(AmzSite).where(AmzSite.marketplace == "US"))
-    ).scalars().first()
-    if existing:
-        return existing
-    site = AmzSite(
-        name="美国",
-        marketplace="US",
-        domain="www.amazon.com",
-        base_url="https://www.amazon.com",
-        currency="USD",
-        language="en_US",
-        zipcode="10001",
-        cookie="i18n-prefs=USD; lc-main=en_US",
-        ua=DEFAULT_UA,
-        proxy=0,
-        timeout=30,
-        request_interval=2.0,
-        pri=0,
-        is_active=True,
-        collect_enabled=True,
-        settings=dict(DEFAULT_SETTINGS),
-    )
-    db.add(site)
-    await db.commit()
-    await db.refresh(site)
-    return site
+    def build() -> AmzSite:
+        return AmzSite(
+            name="美国",
+            marketplace="US",
+            domain="www.amazon.com",
+            base_url="https://www.amazon.com",
+            currency="USD",
+            language="en_US",
+            zipcode="10001",
+            cookie="i18n-prefs=USD; lc-main=en_US",
+            ua=DEFAULT_UA,
+            proxy=0,
+            timeout=30,
+            request_interval=2.0,
+            pri=0,
+            is_active=True,
+            collect_enabled=True,
+            settings=dict(DEFAULT_SETTINGS),
+        )
+
+    return await _ensure_site(db, "US", build)
 
 
 async def ensure_canada_site(db: AsyncSession) -> AmzSite:
@@ -183,63 +217,51 @@ async def ensure_canada_site(db: AsyncSession) -> AmzSite:
     加拿大站默认「启用但采集关闭」：可以在右上角切到加拿大看/加商品，
     但后台调度不会主动去抓它，避免和多站点采集抢带宽与风控额度。
     """
-    existing = (
-        await db.execute(select(AmzSite).where(AmzSite.marketplace == "CA"))
-    ).scalars().first()
-    if existing:
-        return existing
-    site = AmzSite(
-        name="加拿大",
-        marketplace="CA",
-        domain="www.amazon.ca",
-        base_url="https://www.amazon.ca",
-        currency="CAD",
-        language="en_CA",
-        zipcode="M5V 3L9",
-        cookie="i18n-prefs=CAD; lc-main=en_CA",
-        ua=DEFAULT_UA,
-        proxy=0,
-        timeout=30,
-        request_interval=2.0,
-        pri=1,
-        is_active=True,
-        collect_enabled=False,
-        settings=dict(DEFAULT_SETTINGS),
-    )
-    db.add(site)
-    await db.commit()
-    await db.refresh(site)
-    return site
+    def build() -> AmzSite:
+        return AmzSite(
+            name="加拿大",
+            marketplace="CA",
+            domain="www.amazon.ca",
+            base_url="https://www.amazon.ca",
+            currency="CAD",
+            language="en_CA",
+            zipcode="M5V 3L9",
+            cookie="i18n-prefs=CAD; lc-main=en_CA",
+            ua=DEFAULT_UA,
+            proxy=0,
+            timeout=30,
+            request_interval=2.0,
+            pri=1,
+            is_active=True,
+            collect_enabled=False,
+            settings=dict(DEFAULT_SETTINGS),
+        )
+
+    return await _ensure_site(db, "CA", build)
 
 
 async def ensure_supplier_site(db: AsyncSession) -> AmzSite:
     """确保货源站点（1688）存在，首次进入站点管理时自动落一条可编辑记录。"""
-    existing = (
-        await db.execute(select(AmzSite).where(AmzSite.marketplace == "1688"))
-    ).scalars().first()
-    if existing:
-        return existing
-    site = AmzSite(
-        name="1688",
-        marketplace="1688",
-        domain="www.1688.com",
-        base_url="https://www.1688.com",
-        currency="CNY",
-        language="zh_CN",
-        zipcode=None,
-        cookie="",
-        ua=DEFAULT_UA,
-        proxy=0,
-        timeout=30,
-        request_interval=8.0,
-        pri=10,
-        is_active=True,
-        settings=dict(SUPPLIER_SETTINGS),
-    )
-    db.add(site)
-    await db.commit()
-    await db.refresh(site)
-    return site
+    def build() -> AmzSite:
+        return AmzSite(
+            name="1688",
+            marketplace="1688",
+            domain="www.1688.com",
+            base_url="https://www.1688.com",
+            currency="CNY",
+            language="zh_CN",
+            zipcode=None,
+            cookie="",
+            ua=DEFAULT_UA,
+            proxy=0,
+            timeout=30,
+            request_interval=8.0,
+            pri=10,
+            is_active=True,
+            settings=dict(SUPPLIER_SETTINGS),
+        )
+
+    return await _ensure_site(db, "1688", build)
 
 
 async def site_stats(db: AsyncSession, site_id: int) -> dict[str, Any]:

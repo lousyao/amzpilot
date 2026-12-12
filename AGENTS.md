@@ -117,6 +117,21 @@ AmzPilot 是这三个成熟项目的组合改造，**运行方式、目录布局
 - **停止顺序**：先停 Python（优雅信号 → 超时强杀），再 `nginx -s quit` → 校验 PID → 兜底 Kill。
 - **卸载/升级不碰 `data\`**：用户数据与运行时代码分离。
 
+### 上游代码源与同步（上游修了 BUG 要能跟）
+
+三个原版仓库都在本地有一份克隆，**改任何模块前先看上游怎么写的**：
+
+| 角色 | 本地克隆 | 分支 | 远端名 |
+| --- | --- | --- | --- |
+| 后端 | `D:\doubao\AMZ\reference\MoviePilot` | `v3` | `upstream-mp` |
+| 前端 | `D:\doubao\AMZ\reference\MoviePilot-Frontend` | `v3` | `upstream-fe` |
+| Windows 壳 | `D:\doubao\AMZ\_ref\Windows-MoviePilot` | `v3` | `upstream-win` |
+
+- 查上游有什么新提交：`pwsh -File scripts\sync_upstream.ps1`（只 fetch，不动工作区）。
+- 真要跟上：`... -Pull`，再按提交逐条移植到 `backend\` / `frontend\` / `launcher\`，
+  移植完跑验证闭环，碰约定就同步本文件。
+- 操作手册见技能 `.user_skills\amzpilot\SKILL.md`（含同步流程、硬约束、验证命令）。
+
 ### 本项目相对原版的**有意差异**（改之前必须同步这里）
 
 - 端口：站点 **3555**、API **3556**（原版 MP 默认 3001；本项目沿用 `scripts/start-local.ps1` 的约定）。
@@ -125,6 +140,15 @@ AmzPilot 是这三个成熟项目的组合改造，**运行方式、目录布局
 - 资产分发：后端包 `AmzPilot-backend.zip`、依赖 `AmzPilot-deps.zip`、nginx `AmzPilot-nginx.zip`
   全部走 GitHub Release，**每个 release 都带全套资产**，下载一律走 tag 直链（`releases/latest`
   有 CDN 缓存，会给回旧包），发版后必须下载回来比对条目数。
+- **优雅停止只走 `POST /api/v1/shutdown`**（`backend/app/api/endpoints/shutdown.py`）：
+  面板 `CreateNoWindow` 启动的后端没有控制台，`AttachConsole` 必然失败（错误码 6/183），
+  只能强杀。该端点延迟 0.6 秒再调 MP 的 `app.main.request_shutdown()`，让 Uvicorn 正常关停；
+  仅接受本机回环直连，带 `X-Nginx-Proxy` / `X-Real-IP` / `X-Forwarded-For` 的请求一律 403。
+  老 exe 调的就是这个地址，所以补端点不需要换 exe。
+- **`amz_sites.marketplace` 有唯一索引**（原版 `site` 表没有）：站点种子必须幂等落库，
+  即 `app/application/amz/site.py` 的 `_ensure_site`（`asyncio.Lock` 串行 + `IntegrityError`
+  回滚后复读）。开屏时「站点列表 / 三库 / 搜索 / 成本 / 采集」并发 ensure 同一 marketplace，
+  先查后插的窗口会让后插入者撞 UNIQUE，把请求打成 500，前端就显示「站点不存在」「未知错误」。
 
 ### 踩过的坑（写死，不许再犯）
 
