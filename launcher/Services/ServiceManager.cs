@@ -216,11 +216,12 @@ namespace AmzPilot.Services
                 return;
             }
 
-            string pythonExe = AppConfig.GetPythonExe();
+            // 后端必须从 venv 启动（依赖只装在 runtime\venv，便携解释器保持干净）
+            string pythonExe = AppConfig.GetVenvPython();
             string entryFile = AppConfig.GetBackendEntry();
             if (pythonExe == null || entryFile == null)
             {
-                if (pythonExe == null) log.Error(@"缺少便携版 Python：runtime\python\python.exe");
+                if (pythonExe == null) log.Error(@"缺少虚拟环境解释器：runtime\venv\Scripts\python.exe（可点「检查更新」重建）");
                 if (entryFile == null) log.Error(@"缺少后端程序包：runtime\backend\amzpilot_backend.py");
                 log.Error("运行环境未就绪，无法启动（可点「检查更新」重试）");
                 return;

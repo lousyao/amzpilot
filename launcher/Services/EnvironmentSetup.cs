@@ -90,12 +90,59 @@ namespace AmzPilot.Services
             tarUnavailable = false;
             EnsureTar(log);
             EnsureNginx(log);
+            MigrateLegacyRuntime(log);
             EnsurePythonAmz(log);
+            EnsureVenv(log);
             EnsureBackend(log);
             EnsureDeps(log);
             EnsureWeb(log);
             SyncNginxConfigs(log);
             RenderNginxConf(log);
+        }
+
+        /// <summary>
+        /// 旧布局迁移：老版本把便携 Python 放在 runtime\python（里面再套一层 python\），
+        /// 依赖直接摊在解释器的 Lib\site-packages 里。新布局与原版一致：
+        /// runtime\Python3.14.11（解释器本体，干净）+ runtime\venv（依赖）。
+        /// 迁移只搬解释器本体，不碰依赖：venv 建好后旧摊平包不会被加载
+        /// （pyvenv.cfg 的 include-system-site-packages = false）。
+        /// </summary>
+        private static void MigrateLegacyRuntime(Action<string> log)
+        {
+            string legacy = Path.Combine(AppConfig.BIN_DIR, "python");
+            if (!Directory.Exists(legacy)) return;
+            if (AppConfig.GetPythonExe() != null) return; // 新布局已就绪，旧目录留着不动
+
+            try
+            {
+                // 旧目录结构：runtime\python\python\python.exe
+                string nested = Path.Combine(legacy, "python");
+                string source = File.Exists(Path.Combine(nested, "python.exe")) ? nested : legacy;
+                if (!File.Exists(Path.Combine(source, "python.exe")))
+                {
+                    log.Warn(@"旧 runtime\python 里找不到 python.exe，跳过迁移");
+                    return;
+                }
+                log.Info(@"迁移便携版 Python 到原版布局：" + AppConfig.PYTHON_DIR);
+                Directory.CreateDirectory(AppConfig.PYTHON_DIR);
+                MoveContents(source, AppConfig.PYTHON_DIR);
+                // 旧目录只剩空壳：能给走的都走了，删掉避免下次误判；删不掉（占用）就留着
+                try
+                {
+                    if (Directory.Exists(legacy) && Directory.GetFileSystemEntries(legacy).Length == 0)
+                    {
+                        Directory.Delete(legacy, true);
+                    }
+                }
+                catch { }
+                log.Info("便携版 Python 迁移完成");
+                // 依赖必须重新装进新 venv：venv 由 EnsureVenv 重建，marker 随之消失
+                log.Info(@"旧依赖摊平在解释器里已失效，依赖将重新装入 runtime\venv");
+            }
+            catch (Exception ex)
+            {
+                log.Error("迁移便携版 Python 失败: " + ex.Message);
+            }
         }
 
         /// <summary>
@@ -373,7 +420,10 @@ namespace AmzPilot.Services
             }
         }
 
-        /// <summary>运行依赖包：跟随后端包的 DEPS_VERSION，版本相同则跳过。</summary>
+        /// <summary>
+        /// 运行依赖包：跟随后端包的 DEPS_VERSION，版本相同则跳过。
+        /// 解压目标是 venv（包内结构 Lib/site-packages/...），便携解释器保持干净。
+        /// </summary>
         private static void EnsureDeps(Action<string> log)
         {
             string want = ReadVersionFile(Path.Combine(AppConfig.BACKEND_DIR, AppConfig.DepsVersionFileName));
@@ -382,8 +432,13 @@ namespace AmzPilot.Services
                 log.Info("后端包未声明 DEPS_VERSION，跳过依赖包");
                 return;
             }
-            string pyHome = AppConfig.GetPythonHome();
-            string marker = Path.Combine(pyHome, ".amz_deps_version");
+            string venvPython = AppConfig.GetVenvPython();
+            if (venvPython == null)
+            {
+                log.Error(@"虚拟环境未就绪（runtime\venv），无法安装依赖包");
+                return;
+            }
+            string marker = Path.Combine(AppConfig.VENV_DIR, ".amz_deps_version");
             string have = File.Exists(marker) ? File.ReadAllText(marker).Trim() : null;
             if (string.Equals(have, want, StringComparison.OrdinalIgnoreCase))
             {
@@ -407,9 +462,9 @@ namespace AmzPilot.Services
             string extractDir = Path.Combine(AppConfig.TMP_DIR, "deps-extract-" + Guid.NewGuid().ToString("N"));
             try
             {
-                log.Info("解压运行依赖包...");
+                log.Info("解压运行依赖包到虚拟环境...");
                 ZipFile.ExtractToDirectory(archive, extractDir);
-                MoveContents(extractDir, pyHome);
+                MoveContents(extractDir, AppConfig.VENV_DIR);
                 File.WriteAllText(marker, want);
                 log.Info("运行依赖包就绪（" + want + "）");
             }
@@ -989,49 +1044,46 @@ namespace AmzPilot.Services
 
         // ==================== Python 虚拟环境 ====================
 
+        /// <summary>
+        /// 创建 Python 虚拟环境（原版形态：runtime\venv）。
+        /// 便携解释器本体保持干净，后端只从这个 venv 启动，依赖只装进 venv。
+        /// 用解释器自带的 venv 模块创建（--without-pip：便携包不一定带 ensurepip，
+        /// pip/setuptools 由依赖包提供），不依赖 uv 联网。
+        /// </summary>
         private static void EnsureVenv(Action<string> log)
         {
-            string basePython = Path.Combine(AppConfig.CurrentPythonDir, "python.exe");
-            if (!File.Exists(basePython))
+            string basePython = AppConfig.GetPythonExe();
+            if (basePython == null)
             {
-                log.Warn("Python 未就绪，跳过虚拟环境创建");
+                log.Warn("便携版 Python 未就绪，跳过虚拟环境创建");
                 return;
             }
-            string venvPython = Path.Combine(AppConfig.CurrentVenvDir, "Scripts", "python.exe");
-            // 有效 venv 需同时具备 python.exe 与 activate：activate 是 venv 创建完成的标志，
-            // 创建中断会留下只有 python.exe 的半成品（无 activate），仅凭 python.exe
-            // 存在会误判“已就绪”而跳过重建，导致依赖永远无法安装
-            string venvActivate = Path.Combine(AppConfig.CurrentVenvDir, "Scripts", "activate");
-            if (File.Exists(venvPython) && File.Exists(venvActivate))
+            string venvPython = Path.Combine(AppConfig.VENV_DIR, "Scripts", "python.exe");
+            string venvCfg = Path.Combine(AppConfig.VENV_DIR, "pyvenv.cfg");
+            // 有效 venv 需同时具备 python.exe 与 pyvenv.cfg；创建中断会留下半成品
+            if (File.Exists(venvPython) && File.Exists(venvCfg))
             {
-                // 便携版 Python 升级（如 3.12 → 3.14）后旧 venv 与新版不匹配：删除重建，
-                // 避免用旧解释器跑新代码（依赖与 pyd 扩展均按新版本编译）
-                if (!VenvMatchesCurrentPython())
+                if (VenvMatchesCurrentPython())
                 {
-                    log.Warn("虚拟环境与当前 Python 版本不匹配，删除重建: " + AppConfig.CurrentVenvDir);
-                    try
-                    {
-                        Directory.Delete(AppConfig.CurrentVenvDir, true);
-                    }
-                    catch (Exception ex)
-                    {
-                        log.Error("删除旧虚拟环境失败（可能被占用）: " + ex.Message);
-                        return;
-                    }
+                    return;
                 }
-                else
+                log.Warn("虚拟环境与当前 Python 版本不匹配，删除重建: " + AppConfig.VENV_DIR);
+                try
                 {
-                    // 已存在且匹配：确保 uv 已暴露到 venv（后端插件依赖安装依赖 find_uv）
+                    Directory.Delete(AppConfig.VENV_DIR, true);
+                }
+                catch (Exception ex)
+                {
+                    log.Error("删除旧虚拟环境失败（可能被占用）: " + ex.Message);
                     return;
                 }
             }
-            else if (Directory.Exists(AppConfig.CurrentVenvDir))
+            else if (Directory.Exists(AppConfig.VENV_DIR))
             {
-                // venv 目录残留但无效（如创建中断留下的半成品）：删除重建，避免残留文件导致创建失败
-                log.Warn("清理无效虚拟环境残留: " + AppConfig.CurrentVenvDir);
+                log.Warn("清理无效虚拟环境残留: " + AppConfig.VENV_DIR);
                 try
                 {
-                    Directory.Delete(AppConfig.CurrentVenvDir, true);
+                    Directory.Delete(AppConfig.VENV_DIR, true);
                 }
                 catch (Exception ex)
                 {
@@ -1039,24 +1091,16 @@ namespace AmzPilot.Services
                     return;
                 }
             }
-            log.Info("创建 Python 虚拟环境: " + AppConfig.CurrentVenvDir);
-            // 用 RunProcessOutput 捕获创建输出：失败时日志直接给出 python 的错误原因（而非仅退出码）
-            string uvExe = Path.Combine(AppConfig.UV_DIR, "uv.exe");
-            if (!File.Exists(uvExe))
-            {
-                log.Warn("未找到便携版 uv，跳过依赖安装");
-                return;
-            }
-            string venvOutput = RunProcessOutput(uvExe, "venv \"" + AppConfig.CurrentVenvDir + "\" -p \"" + AppConfig.GetPythonExe() + "\"", AppConfig.BIN_DIR, AppConfig.BuildEnvPath());
+            log.Info(@"创建 Python 虚拟环境: runtime\venv");
+            string output = RunProcessOutput(basePython,
+                "-m venv --without-pip \"" + AppConfig.VENV_DIR + "\"", AppConfig.BIN_DIR, AppConfig.BuildEnvPath());
             if (!File.Exists(venvPython))
             {
-                string detail = venvOutput.Trim();
+                string detail = output.Trim();
                 log.Error("创建虚拟环境失败: " + (detail.Length > 0 ? detail : "（无错误输出）"));
                 return;
             }
-            log.Info("虚拟环境创建完成");
-            InstallRequirements(venvPython, log);
-            
+            log.Info("虚拟环境创建完成: " + venvPython);
         }
 
         /// <summary>venv 的 pyvenv.cfg 是否指向当前便携版 Python（home 路径包含 PYTHON_DIR，忽略大小写）。</summary>

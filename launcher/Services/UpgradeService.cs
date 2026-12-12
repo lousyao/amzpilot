@@ -325,8 +325,13 @@ namespace AmzPilot.Services
             catch { }
             if (string.IsNullOrEmpty(want)) return true;
 
-            string pyHome = AppConfig.GetPythonHome();
-            string marker = Path.Combine(pyHome, ".amz_deps_version");
+            string venvDir = AppConfig.VENV_DIR;
+            if (AppConfig.GetVenvPython() == null)
+            {
+                log.Error(@"虚拟环境未就绪（runtime\venv），无法安装依赖包");
+                return false;
+            }
+            string marker = Path.Combine(venvDir, ".amz_deps_version");
             string have = File.Exists(marker) ? File.ReadAllText(marker).Trim() : null;
             if (string.Equals(have, want, StringComparison.OrdinalIgnoreCase)) return true;
 
@@ -350,11 +355,11 @@ namespace AmzPilot.Services
                 ZipFile.ExtractToDirectory(archive, extractDir);
                 foreach (string dir in Directory.GetDirectories(extractDir, "*", SearchOption.AllDirectories))
                 {
-                    Directory.CreateDirectory(dir.Replace(extractDir, pyHome));
+                    Directory.CreateDirectory(dir.Replace(extractDir, venvDir));
                 }
                 foreach (string file in Directory.GetFiles(extractDir, "*", SearchOption.AllDirectories))
                 {
-                    string dest = file.Replace(extractDir, pyHome);
+                    string dest = file.Replace(extractDir, venvDir);
                     Directory.CreateDirectory(Path.GetDirectoryName(dest));
                     File.Copy(file, dest, true);
                 }

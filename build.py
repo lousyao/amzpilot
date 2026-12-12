@@ -11,10 +11,13 @@
     python build.py --deps-package        # 生成依赖包（从已安装依赖的 venv 复制）
     python build.py --all
 
-约定：
+约定（对齐 Windows-MoviePilot 原版布局）：
+    - 运行时：``runtime/Python<版本>/`` 便携解释器（干净，不装依赖）
+      + ``runtime/venv/`` 虚拟环境 + ``runtime/backend/`` 后端代码 + ``runtime/nginx/``
     - 后端包解压后目录结构 = ``runtime/backend``，入口 ``amzpilot_backend.py``，
-      前端在 ``frontend/`` 子目录，供 exe 的 HttpListener 直接托管。
-    - 依赖包解压到 ``runtime/python``，内部结构固定为 ``Lib/site-packages/...``。
+      前端在 ``frontend/`` 子目录，由 nginx 托管。
+    - 依赖包解压到 ``runtime/venv``，内部结构固定为 ``Lib/site-packages/...``，
+      启动器用 ``runtime/venv/Scripts/python.exe`` 跑后端。
 """
 
 from __future__ import annotations
@@ -107,10 +110,11 @@ def bump_version() -> str:
     text = re.sub(r"FRONTEND_VERSION\s*=\s*'[^']*'", f"FRONTEND_VERSION = '{new}'", text)
     version_file.write_text(text, encoding="utf-8")
 
-    csproj = ROOT / "dotnet_shell" / "AmzPilot.csproj"
+    csproj = ROOT / "launcher" / "AmzPilot.csproj"
     if csproj.is_file():
         c = csproj.read_text(encoding="utf-8")
         c = re.sub(r"<Version>[^<]*</Version>", f"<Version>{new.lstrip('vV')}</Version>", c)
+        c = re.sub(r"<FileVersion>[^<]*</FileVersion>", f"<FileVersion>{new.lstrip('vV')}.0</FileVersion>", c)
         csproj.write_text(c, encoding="utf-8")
 
     print(f"版本 {current} -> {new}")

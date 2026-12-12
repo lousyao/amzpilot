@@ -47,12 +47,19 @@ Release 需要三个资产（外壳按 `releases/latest` 解析，三个都必�
 
 ```
 AmzPilot.exe
-runtime\python\   便携 Python（python-build-standalone 3.14）
-runtime\backend\  后端 + frontend\ + VERSION
-web\              nginx 的前端 root（启动时按后端版本从 runtime\backend\frontend 重铺）
-data\             用户配置/数据库/browser-profile（升级不覆盖）
-logs\             面板日志 panel.log（>5MB 滚动为 .log.1）
+runtime\Python3.14.11\  便携 Python（python-build-standalone，install_only；本体保持干净）
+runtime\venv\           虚拟环境（依赖只装这里，后端只从这里启动）
+runtime\nginx\          nginx.exe + conf\ + logs\nginx.pid
+runtime\backend\        后端 + frontend\ + VERSION / DEPS_VERSION
+web\                    nginx 的前端 root（启动时按后端版本从 runtime\backend\frontend 重铺）
+data\                   用户配置/数据库/browser-profile（升级不覆盖）
+logs\                   面板日志 panel.log + 后端 backend.log（>5MB 滚动）
 ```
+
+依赖包 `AmzPilot-deps.zip` 解压到 **`runtime\venv`**（包内 `Lib/site-packages/...`），
+启动命令等价于原版 `.\runtime\venv\Scripts\python.exe .\runtime\backend\amzpilot_backend.py`。
+老安装目录（`runtime\python\python\python.exe` + 依赖摊在解释器里）由 `MigrateLegacyRuntime`
+自动迁移成上面的布局，旧摊平依赖移到 `runtime\_legacy_site_packages`（不删，可回滚）。
 
 前端由 **nginx** 托管在 **3555**（MP 架构），`/api` 反代到后端 **3556**（与 `scripts/start-local.ps1` 的约定一致）；`AMZ_SERVE_FRONTEND=1` 才回到后端单端口托管（离线兜底）。
 `service-worker.js` / `sw.js` 缺失时必须返回真 404，绝不能让 `index.html` 冒充脚本体。
@@ -95,10 +102,16 @@ AmzPilot 是这三个成熟项目的组合改造，**运行方式、目录布局
 ```
 
 - **启动命令**：`.\runtime\venv\Scripts\python.exe .\server\<代码>\app\main.py`，工作目录为该代码目录。
+  本项目实际：`runtime\venv\Scripts\python.exe runtime\backend\amzpilot_backend.py`（`amzpilot_backend.py` 等价 `-m app.main`，只多做本地目录兜底）。
 - **依赖装在 venv 里**（uv/pip），**绝不摊进解释器自带的 `Lib\site-packages`**——那是"没有隔离"的写法，
   解释器一换、依赖一升级就互相污染，原版从不这么做。
+  本项目现状：**已对齐**。`runtime\Python3.14.11` 只放解释器，依赖解压进 `runtime\venv\Lib\site-packages`；
+  `pyvenv.cfg` 的 `include-system-site-packages = false`，解释器自带的包不会被 venv 导入。
+  依赖包由 `build.py` 从开发 `.venv` 打出（`uv.lock` 的锁版本），不走联网安装。
 - **状态检测不靠 HTTP 猜**：nginx 读 `runtime\Nginx\logs\nginx.pid` 并校验进程名；Python 用系统
   PowerShell 查进程命令行特征（可执行文件在 `runtime\` 且命令行含 `app\main.py`）。
+  面板日志的状态行以**两个服务都正常**为"运行中"，不能只看第一个（Nginx）——后端晚几秒起来，
+  只看 Nginx 会把日志钉在"Python 已停止"，用户看到的就是"界面在跑、控制器说没启动"。
 - **代理注入**：启动后端时注入 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY`（大小写各一份），
   并用 `NO_PROXY` 排除 `localhost` `127.0.0.1` `::1` 与 `10/8` `172.16/12` `192.168/16` `169.254/16`。
 - **停止顺序**：先停 Python（优雅信号 → 超时强杀），再 `nginx -s quit` → 校验 PID → 兜底 Kill。

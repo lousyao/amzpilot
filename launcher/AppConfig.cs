@@ -8,11 +8,13 @@ namespace AmzPilot
     /// <summary>
     /// AmzPilot 启动器常量与路径。
     ///
-    /// 路径沿用 AmzPilot 既有运行时布局（与旧外壳一致，升级时可复用已下载的运行时）：
-    ///   runtime\python\   便携版 Python（解压即用，不建 venv）
-    ///   runtime\backend\  AmzPilot 后端程序包（含 amzpilot_backend.py、前端 dist、VERSION）
-    ///   data\             数据库、配置、CloakBrowser 内核缓存
-    ///   logs\             面板与后端日志
+    /// 布局对齐 Windows-MoviePilot（原版基线，禁止另起一套）：
+    ///   runtime\Python3.14.11\  便携版 Python（python-build-standalone，解压即用，不装依赖）
+    ///   runtime\venv\           虚拟环境（venv\Scripts\python.exe），依赖只装这里
+    ///   runtime\backend\        AmzPilot 后端代码（对应原版 server\MoviePilot-V3）
+    ///   runtime\nginx\          nginx（conf 由 config\ 模板同步）
+    ///   data\                   数据库、配置、CloakBrowser 内核缓存
+    ///   logs\                   面板与后端日志
     /// </summary>
     public static class AppConfig
     {
@@ -77,7 +79,12 @@ namespace AmzPilot
         public static readonly string LOGS_DIR = Path.Combine(BASE_DIR, "logs");
         public static readonly string TMP_DIR = Path.Combine(BASE_DIR, "tmp");
 
-        public static readonly string PYTHON_DIR = Path.Combine(BIN_DIR, "python");
+        /// <summary>便携版 Python 版本（与 EnvironmentSetup 的下载源、deps 包里的 cp314 扩展对应）。</summary>
+        public const string PYTHON_VERSION = "3.14.11";
+
+        public static readonly string PYTHON_DIR = Path.Combine(BIN_DIR, "Python" + PYTHON_VERSION);
+        /// <summary>虚拟环境：依赖只装这里，便携解释器本体保持干净（原版 runtime\venv）。</summary>
+        public static readonly string VENV_DIR = Path.Combine(BIN_DIR, "venv");
         public static readonly string BACKEND_DIR = Path.Combine(BIN_DIR, "backend");
         /// <summary>浏览器内核缓存：由外壳注入 CLOAKBROWSER_CACHE_DIR，后端按需下载。</summary>
         public static readonly string BROWSER_DIR = Path.Combine(CONFIG_DIR, "cloakbrowser");
@@ -89,7 +96,7 @@ namespace AmzPilot
         // ---- 原面板的目录接口（AmzPilot 单版本，全部映射到实际目录）----
         public static bool IsTVersion { get { return false; } }
         public static string CurrentPythonDir { get { return PYTHON_DIR; } }
-        public static string CurrentVenvDir { get { return PYTHON_DIR; } }
+        public static string CurrentVenvDir { get { return VENV_DIR; } }
         public static string CurrentBackendDir { get { return BACKEND_DIR; } }
         public static string CurrentSiteDir { get { return BACKEND_DIR; } }
         public static string CurrentMpConfDir { get { return CONFIG_DIR; } }
@@ -142,7 +149,10 @@ namespace AmzPilot
             return null;
         }
 
-        /// <summary>便携版 python.exe（优先 python 目录，其次其子目录）。</summary>
+        /// <summary>
+        /// 便携版 python.exe（原版布局是单层 runtime\Python3.14.x\python.exe；
+        /// 老安装目录是双层 runtime\python\python\python.exe，这里一并兼容）。
+        /// </summary>
         public static string GetPythonExe()
         {
             string direct = Path.Combine(PYTHON_DIR, "python.exe");
@@ -161,7 +171,22 @@ namespace AmzPilot
             return null;
         }
 
-        /// <summary>python.exe 所在目录（依赖解压要合并到这里的 Lib\site-packages）。</summary>
+        /// <summary>虚拟环境里的 python.exe（后端只能用它启动，依赖都在这里）。</summary>
+        public static string GetVenvPython()
+        {
+            string exe = Path.Combine(VENV_DIR, "Scripts", "python.exe");
+            return File.Exists(exe) ? exe : null;
+        }
+
+        /// <summary>
+        /// 后端实际使用的解释器：venv 优先；venv 还没建好时回退便携版（仅用于创建 venv 等准备动作）。
+        /// </summary>
+        public static string GetRuntimePython()
+        {
+            return GetVenvPython() ?? GetPythonExe();
+        }
+
+        /// <summary>python.exe 所在目录（便携版解释器的 home）。</summary>
         public static string GetPythonHome()
         {
             string exe = GetPythonExe();
@@ -184,17 +209,18 @@ namespace AmzPilot
                 && File.Exists(Path.Combine(BACKEND_DIR, "app", "main.py"));
         }
 
+        /// <summary>运行环境是否就绪：venv 解释器 + 后端入口（缺一不可）。</summary>
         public static bool IsReady()
         {
-            return GetPythonExe() != null && GetBackendEntry() != null;
+            return GetVenvPython() != null && GetPythonExe() != null && GetBackendEntry() != null;
         }
 
-        /// <summary>服务进程需要的 PATH（便携 Python + 面板目录）。</summary>
+        /// <summary>服务进程需要的 PATH（venv\Scripts 优先，其次便携版 Python，最后面板目录）。</summary>
         public static string BuildEnvPath()
         {
             string pyHome = GetPythonHome();
-            return pyHome + ";" + Path.Combine(pyHome, "Scripts") + ";" + BASE_DIR + ";" +
-                   Environment.GetEnvironmentVariable("PATH");
+            return Path.Combine(VENV_DIR, "Scripts") + ";" + pyHome + ";" + Path.Combine(pyHome, "Scripts") + ";" +
+                   BASE_DIR + ";" + Environment.GetEnvironmentVariable("PATH");
         }
     }
 }

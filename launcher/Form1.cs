@@ -1109,26 +1109,22 @@ namespace AmzPilot
                             // 状态面板内部比较内容：与上次一致时直接跳过重绘（状态稳定期间零绘制）
                             statusPanel.SetItems(status);
                         }
-                        bool running = status.Count > 0 && status[0].Ok;
                         bool pythonOk = false, nginxOk = false;
                         foreach (StatusItem item in status)
                         {
                             if (item.Label.IndexOf("Python", StringComparison.OrdinalIgnoreCase) >= 0) pythonOk = item.Ok;
                             if (item.Label.IndexOf("Nginx", StringComparison.OrdinalIgnoreCase) >= 0) nginxOk = item.Ok;
                         }
-                        if (lastRunning != running)
+                        // 判定用「两个服务都正常」，不能只看 status[0]（Nginx）：
+                        // 后端晚几秒才起来，只看 Nginx 会把状态钉死在第一次的快照上，
+                        // 日志永远停在「Python 已停止」，与界面显示不一致。
+                        bool allOk = nginxOk && pythonOk;
+                        if (lastRunning != allOk)
                         {
-                            lastRunning = running;
-                            if (running)
-                            {
-                                Log("服务状态：Nginx " + (nginxOk ? "运行中" : "已停止") + " / Python " + (pythonOk ? "运行中" : "已停止") +
-                                    "（v" + AppConfig.APP_VERSION + "，站点端口 " + AppSettings.Current.NginxPort +
-                                    "，后端端口 " + AppSettings.Current.BackendPort + "）");
-                            }
-                            else
-                            {
-                                Log("服务状态：服务已停止");
-                            }
+                            lastRunning = allOk;
+                            Log("服务状态：Nginx " + (nginxOk ? "运行中" : "已停止") + " / Python " + (pythonOk ? "运行中" : "已停止") +
+                                "（v" + AppConfig.APP_VERSION + "，站点端口 " + AppSettings.Current.NginxPort +
+                                "，后端端口 " + AppSettings.Current.BackendPort + "）");
                         }
                     }));
                 }
