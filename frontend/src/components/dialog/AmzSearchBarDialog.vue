@@ -6,6 +6,7 @@ import { useRouter } from 'vue-router'
 import { useToast } from 'vue-toastification'
 import { searchAmzProducts, type AmzSearchItem, type AmzSearchResponse } from '@/api/amz'
 import type { NativePanelSource } from '@/native/registry'
+import { useAmzSiteStore } from '@/stores'
 
 const props = withDefaults(
   defineProps<{
@@ -23,6 +24,7 @@ const emit = defineEmits<{
 const display = useDisplay()
 const toast = useToast()
 const router = useRouter()
+const siteStore = useAmzSiteStore()
 const query = ref('')
 const source = ref<'all' | 'local' | 'amazon'>('all')
 const loading = ref(false)
@@ -119,7 +121,7 @@ async function runSearch(overrideSource?: 'all' | 'local' | 'amazon') {
   errorMessage.value = ''
   searched.value = true
   try {
-    result.value = await searchAmzProducts(keyword, source.value)
+    result.value = await searchAmzProducts(keyword, source.value, siteStore.siteId || undefined)
     if (result.value.amazon.error && result.value.local.total === 0) {
       errorMessage.value = result.value.amazon.error
     }
@@ -144,7 +146,7 @@ function openProduct(item: AmzSearchItem) {
   // 本地采集到的商品走站内详情页，和推荐/探索/三库保持同一套详情；
   // 只有本地库没有的亚马逊远程结果才开外链（站内没有它的详情数据）。
   if (item.source === 'local' && item.asin) {
-    router.push({ path: '/amz/product', query: { asin: item.asin } })
+    router.push({ path: '/amz/product', query: { asin: item.asin, site_id: String(siteStore.siteId || 1) } })
     emit('update:modelValue', false)
     return
   }
