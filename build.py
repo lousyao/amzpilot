@@ -42,6 +42,7 @@ FRONTEND_DIST = ROOT / "frontend" / "dist"
 OUT_BACKEND = ROOT / "AmzPilot-backend.zip"
 OUT_DEPS = ROOT / "AmzPilot-deps.zip"
 OUT_BROWSER = ROOT / "browsers.zip"
+OUT_NGINX = ROOT / "AmzPilot-nginx.zip"
 
 # 后端包里只放运行必需的东西；config 目录里有用户数据库（840 MB），绝不能打进去
 INCLUDE_DIRS = ["app", "database", "native", "public", "skills"]
@@ -287,12 +288,44 @@ def build_shell(version: str) -> Path:
     return exe
 
 
+def build_nginx_package(src_dir: Path) -> Path:
+    """nginx 运行时包：nginx.exe + conf 基础文件（mime.types 等），作为 release 资产下发。
+
+    exe 只做启动器，不把 6 MB 的 nginx.exe 塞进壳里；换 nginx 版本也不必重发 exe。
+    """
+    if not (src_dir / "nginx.exe").is_file():
+        raise SystemExit(f"找不到 nginx.exe：{src_dir}")
+    if OUT_NGINX.exists():
+        OUT_NGINX.unlink()
+    conf_aux = ["mime.types", "fastcgi_params", "scgi_params", "uwsgi_params", "koi-utf", "koi-win", "win-utf"]
+    count = 0
+    with zipfile.ZipFile(OUT_NGINX, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        zf.write(src_dir / "nginx.exe", "nginx/nginx.exe")
+        count += 1
+        for name in conf_aux:
+            path = src_dir / "conf" / name
+            if path.is_file():
+                zf.write(path, f"nginx/conf/{name}")
+                count += 1
+        html = src_dir / "html"
+        if html.is_dir():
+            for path in html.rglob("*"):
+                if path.is_file():
+                    zf.write(path, f"nginx/{path.relative_to(src_dir).as_posix()}")
+                    count += 1
+    print(f"完成 {OUT_NGINX.name}: {count} 个文件 / {OUT_NGINX.stat().st_size / 1024 / 1024:.1f} MB")
+    return OUT_NGINX
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--backend-package", action="store_true")
     parser.add_argument("--deps-package", action="store_true")
     parser.add_argument("--browser-package", action="store_true")
     parser.add_argument("--browser-dir", default=None, help="指定 Chromium 目录（默认取 ms-playwright 最新版）")
+    parser.add_argument("--nginx-package", action="store_true", help="打 nginx 运行时包")
+    parser.add_argument("--nginx-home", default=r"D:\doubao\AMZ\_exe_test_v230\runtime\nginx",
+                        help="已安装的 nginx 目录（取 nginx.exe 与 conf 基础文件）")
     parser.add_argument("--shell", action="store_true")
     parser.add_argument("--all", action="store_true")
     parser.add_argument("--bump", action="store_true", help="先把版本号 +1 再打包")
@@ -301,7 +334,7 @@ def main() -> None:
     if args.bump:
         bump_version()
 
-    if not any([args.backend_package, args.deps_package, args.browser_package, args.shell, args.all]):
+    if not any([args.backend_package, args.deps_package, args.browser_package, args.nginx_package, args.shell, args.all]):
         parser.print_help()
         return
 
@@ -311,6 +344,8 @@ def main() -> None:
         build_deps_package()
     if args.all or args.browser_package:
         build_browser_package(Path(args.browser_dir) if args.browser_dir else None)
+    if args.nginx_package:
+        build_nginx_package(Path(args.nginx_home))
     if args.all or args.shell:
         build_shell(app_version())
 

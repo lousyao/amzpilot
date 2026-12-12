@@ -22,9 +22,7 @@ namespace AmzPilot.Services
             Tuple.Create("app.ico", "app.ico"),
             // nginx 配置模板：与 MP 一样放面板配置目录，启动时同步到 runtime\nginx\conf
             Tuple.Create("assets.nginx.conf", "config\\nginx.conf"),
-            Tuple.Create("assets.common.conf", "config\\common.conf"),
-            // nginx 主程序直接随 exe 下发，新机器首次启动不必再去 nginx.org 拉包
-            Tuple.Create("assets.nginx.exe", "runtime\\nginx\\nginx.exe")
+            Tuple.Create("assets.common.conf", "config\\common.conf")
         };
 
         /// 释放全部内置资源到 exe 同级目录（存在性检查：已存在跳过，缺失补齐）。
@@ -71,3 +69,4 @@ namespace AmzPilot.Services
         }
     }
 }
+

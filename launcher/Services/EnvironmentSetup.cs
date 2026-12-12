@@ -595,17 +595,30 @@ namespace AmzPilot.Services
 
         private static void EnsureNginx(Action<string> log)
         {
+            EnsureNginxDirs();
             if (File.Exists(Path.Combine(AppConfig.NGINX_DIR, "nginx.exe")))
             {
-                EnsureNginxDirs();
-                return; // 已安装（exe 内置释放或此前装过）
+                return; // 已安装
             }
-            log.Info("未找到Nginx，开始下载...");
-            string archive = Path.Combine(AppConfig.TMP_DIR, "nginx-" + NginxVersion + ".zip");
-            // 超时压到 2 分钟：nginx.org 在国内经常卡死，不能让首次启动一直挂着
-            if (!HttpDownloadToFile(NginxDownloadUrl, archive, log, false, 120))
+            log.Info("未找到 Nginx，开始下载...");
+            string archive = Path.Combine(AppConfig.TMP_DIR, AppConfig.NginxAsset);
+            // 优先本项目 release 上的 nginx 包（与后端包同一个域名，代理/镜像策略一致）；
+            // nginx.org 在国内经常卡死（实测 4 分钟无响应），只作兜底。
+            bool ok = HttpDownloadToFile(
+                AppConfig.ReleaseAssetUrl(AppConfig.APP_VERSION, AppConfig.NginxAsset), archive, log, false, 180);
+            if (!ok)
             {
-                log.Error(@"Nginx 下载失败；面板已内置 nginx.exe，若仍缺可检查 exe 是否完整");
+                log.Warn("按 tag 直链下载 nginx 包失败，改为解析 Release 资产地址");
+                ok = HttpDownloadToFile(ResolveAssetUrl(AppConfig.NginxAsset, log), archive, log, false, 180);
+            }
+            if (!ok)
+            {
+                log.Warn("改用 nginx.org 官方包（可能较慢）");
+                ok = HttpDownloadToFile(NginxDownloadUrl, archive, log, false, 120);
+            }
+            if (!ok)
+            {
+                log.Error(@"Nginx 下载失败（可检查代理 / 网络后重试）");
                 return;
             }
             string extractDir = Path.Combine(AppConfig.TMP_DIR, "nginx-extract-" + Guid.NewGuid().ToString("N"));
@@ -614,16 +627,27 @@ namespace AmzPilot.Services
                 Cleanup(archive, extractDir);
                 return;
             }
-            string src = Path.Combine(extractDir, "nginx-" + NginxVersion);
             try
             {
-                if (!Directory.Exists(src))
+                // 兼容两种包结构：本项目的 nginx\ 前缀，或官方包 nginx-<版本>\
+                string src = Path.Combine(extractDir, "nginx");
+                if (!File.Exists(Path.Combine(src, "nginx.exe")))
                 {
-                    log.Error("Nginx 压缩包结构异常");
-                    return;
+                    src = Path.Combine(extractDir, "nginx-" + NginxVersion);
+                }
+                if (!File.Exists(Path.Combine(src, "nginx.exe")))
+                {
+                    string[] found = Directory.GetFiles(extractDir, "nginx.exe", SearchOption.AllDirectories);
+                    if (found.Length == 0)
+                    {
+                        log.Error("Nginx 压缩包结构异常（找不到 nginx.exe）");
+                        return;
+                    }
+                    src = Path.GetDirectoryName(found[0]);
                 }
                 MoveContents(src, AppConfig.NGINX_DIR);
-                log.Info("Nginx " + NginxVersion + " 安装完成: " + AppConfig.NGINX_DIR);
+                EnsureNginxDirs();
+                log.Info("Nginx 安装完成: " + AppConfig.NGINX_DIR);
             }
             catch (Exception ex)
             {

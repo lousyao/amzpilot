@@ -21,6 +21,16 @@ namespace AmzPilot
 
         public const string BackendAsset = "AmzPilot-backend.zip";
         public const string DepsAsset = "AmzPilot-deps.zip";
+        /// <summary>nginx 运行时包（nginx.exe + conf 基础文件），随 release 下发，不进 exe。</summary>
+        public const string NginxAsset = "AmzPilot-nginx.zip";
+
+        /// <summary>按版本号拼本项目 release 资产的直链（tag 原样拼，GitHub 的 tag 带 v）。</summary>
+        public static string ReleaseAssetUrl(string versionOrTag, string asset)
+        {
+            string tag = (versionOrTag ?? "").Trim();
+            if (!tag.StartsWith("v", StringComparison.OrdinalIgnoreCase)) tag = "v" + tag;
+            return "https://github.com/" + RepoSlug + "/releases/download/" + tag + "/" + asset;
+        }
         public const string BackendEntryName = "amzpilot_backend.py";
         public const string VersionFileName = "VERSION";
         public const string DepsVersionFileName = "DEPS_VERSION";
