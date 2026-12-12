@@ -917,12 +917,11 @@ def product_related(
         }
 
     try:
-            with conn:
-                site = site_id
-                base = conn.execute(
-                    "SELECT site_id, price FROM amz_products WHERE asin = ? ORDER BY last_seen DESC LIMIT 1",
-                    (keyword,),
-                ).fetchone()
+            site = site_id
+            base = conn.execute(
+                "SELECT site_id, price FROM amz_products WHERE asin = ? ORDER BY last_seen DESC LIMIT 1",
+                (keyword,),
+            ).fetchone()
             if not site:
                 site = base["site_id"] if base else 1
 
