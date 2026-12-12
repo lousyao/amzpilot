@@ -8,6 +8,20 @@
 2. **动手前先 `git pull`**：`main` 是唯一开发分支，V1 历史在 `v1-archive` / 标签 `v1-final`。
 3. **不要自造启动器**：`launcher/` 直接来自 `developer-wlj/Windows-MoviePilot`（时间线项目同款面板），只做“下载运行时 + 拉起进程 + 展示状态”。旧 `dotnet_shell/` 已弃用，勿在其上改代码。
 4. 发布前必须脱敏：`backend/config/user.db`、`backend/data/*.db`、`logs/`、`*.zip` 不提交。
+5. **未经用户明确要求，不要发布到 GitHub**：不 `git push`、不建 release、不上传资产。改完代码只在本地提交或直接放着，等用户发话。
+
+## 环境纪律（开发 / 测试分离）
+
+两套环境端口相同，**同一时刻只能跑一套**，切换前必须先停另一套。
+
+| | 目录 | 启动 | 数据 |
+| --- | --- | --- | --- |
+| 开发环境（默认跑这个） | `D:\doubao\AMZ\amzpilot-v2` | `pwsh -File scripts\start-local.ps1 -Restart`（node 3555 + uvicorn 3556） | `backend\config\user.db` |
+| 测试环境（固定，唯一） | `D:\doubao\AMZ\_exe_test_v230` | `AmzPilot.exe` 面板点「启动服务」（nginx 3555 + 后端 3556） | `_exe_test_v230\data\user.db` |
+
+- 测试环境目录**固定为 `_exe_test_v230`**，不要再新建 `_exe_test_v240` 之类的目录；换版本只在该目录里替换 `AmzPilot.exe` 或让面板自升级后端包。
+- 默认在开发环境工作；只有在“要发版 / 要验证 exe 行为”时才切到测试环境，验证完切回开发环境。
+- 两个环境的数据目录已经各自独立（不再是 junction）。做数据迁移时从开发库复制 `user.db` + `user.db-wal` + `user.db-shm` 三件套，再 `PRAGMA wal_checkpoint(TRUNCATE)` 合并成单文件，切勿只复制主库（会丢最近写入）。
 
 ## 构建 / 发布
 
@@ -20,7 +34,7 @@ Release 需要三个资产（外壳按 `releases/latest` 解析，三个都必�
 
 | 资产 | 内容 | 何时重发 |
 | --- | --- | --- |
-| `AmzPilot.exe` | 自包含单文件面板（约 63 MB，含 .NET 运行时，托盘常驻） | 面板代码变化时（exe 只构建一次，版本靠后端包更新） |
+| `AmzPilot.exe` | .NET Framework 4.8 WinForms 面板（约 220 KB，托盘常驻） | exe 只构建一次，后续版本靠后端包更新 |
 | `AmzPilot-backend.zip` | 后端 + `frontend/dist` + `VERSION`/`DEPS_VERSION` | 每次修复 |
 | `AmzPilot-deps.zip` | 第三方依赖（`Lib/site-packages/...`） | 依赖变化时 |
 
@@ -40,7 +54,7 @@ data\             用户配置/数据库/browser-profile（升级不覆盖）
 logs\             面板日志 panel.log（>5MB 滚动为 .log.1）
 ```
 
-前端由 **nginx** 托管在 **3555**（MP 架构），`/api` 反代到后端 **3001**；`AMZ_SERVE_FRONTEND=1` 才回到后端单端口托管（离线兜底）。
+前端由 **nginx** 托管在 **3555**（MP 架构），`/api` 反代到后端 **3556**（与 `scripts/start-local.ps1` 的约定一致）；`AMZ_SERVE_FRONTEND=1` 才回到后端单端口托管（离线兜底）。
 `service-worker.js` / `sw.js` 缺失时必须返回真 404，绝不能让 `index.html` 冒充脚本体。
 
 ## 本地开发
