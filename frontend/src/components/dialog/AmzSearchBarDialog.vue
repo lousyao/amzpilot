@@ -2,6 +2,7 @@
 <script setup lang="ts">
 import { VDialog, VMenu } from 'vuetify/components'
 import { useDisplay } from 'vuetify'
+import { useRouter } from 'vue-router'
 import { useToast } from 'vue-toastification'
 import { searchAmzProducts, type AmzSearchItem, type AmzSearchResponse } from '@/api/amz'
 import type { NativePanelSource } from '@/native/registry'
@@ -21,6 +22,7 @@ const emit = defineEmits<{
 
 const display = useDisplay()
 const toast = useToast()
+const router = useRouter()
 const query = ref('')
 const source = ref<'all' | 'local' | 'amazon'>('all')
 const loading = ref(false)
@@ -139,6 +141,13 @@ async function copyAsin(asin: string) {
 }
 
 function openProduct(item: AmzSearchItem) {
+  // 本地采集到的商品走站内详情页，和推荐/探索/三库保持同一套详情；
+  // 只有本地库没有的亚马逊远程结果才开外链（站内没有它的详情数据）。
+  if (item.source === 'local' && item.asin) {
+    router.push({ path: '/amz/product', query: { asin: item.asin } })
+    emit('update:modelValue', false)
+    return
+  }
   if (!item.url) return
   window.open(item.url, '_blank', 'noopener,noreferrer')
 }

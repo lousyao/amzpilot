@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { useToast } from 'vue-toastification'
 import ProductCard from '@/components/amz/ProductCard.vue'
-import ProductDetailDrawer from '@/components/amz/ProductDetailDrawer.vue'
 import { getAmzDiscover, getAmzDiscoverSources, type AmzDiscoverSource, type AmzProduct, type AmzSort } from '@/api/amz'
 import { useDynamicHeaderTab } from '@/composables/useDynamicHeaderTab'
 import { useAmzSiteStore } from '@/stores'
 
 const toast = useToast()
+const router = useRouter()
 const { registerHeaderTab } = useDynamicHeaderTab()
 const siteStore = useAmzSiteStore()
 
@@ -19,12 +20,11 @@ const total = ref(0)
 const sort = ref<AmzSort>('reviews')
 const loading = ref(false)
 const ready = ref(false)
-const selectedProduct = ref<AmzProduct | null>(null)
-const detailOpen = ref(false)
 
+/** 详情只有一套页面式实现，全站统一跳 /amz/product。 */
 function openDetail(product: AmzProduct) {
-  selectedProduct.value = product
-  detailOpen.value = true
+  if (!product?.asin) return
+  router.push({ path: '/amz/product', query: { asin: product.asin, site_id: String(siteStore.siteId || 1) } })
 }
 
 const tabs = computed(() =>
@@ -192,8 +192,6 @@ onMounted(() => {
       </VBtn>
       <span v-else-if="products.length" class="amz-explore__end">已加载全部 {{ total }} 件</span>
     </div>
-
-    <ProductDetailDrawer v-model="detailOpen" :product="selectedProduct" />
   </div>
 </template>
 

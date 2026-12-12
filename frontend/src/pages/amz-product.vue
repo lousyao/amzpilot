@@ -55,6 +55,22 @@ const heroImage = computed(() => {
   return detail.value?.image_url || ''
 })
 const posterImage = computed(() => detail.value?.image_url || heroImage.value)
+/** 商品主图是方图且常有多张，竖版海报位需要按顺序可切换。 */
+const imageList = computed<string[]>(() => {
+  const raw = Array.isArray(detail.value?.images) ? detail.value!.images : []
+  const cleaned = raw.filter((url: any) => typeof url === 'string' && url.trim())
+  if (!cleaned.length) return posterImage.value ? [posterImage.value] : []
+  return Array.from(new Set(cleaned)).slice(0, 8)
+})
+const activeImage = ref('')
+const displayImage = computed(() => activeImage.value || posterImage.value)
+watch(
+  imageList,
+  (list) => {
+    activeImage.value = list[0] || ''
+  },
+  { immediate: true },
+)
 const amazonUrl = computed(
   () => String(detail.value?.product_url || `https://www.amazon.com/dp/${asin.value}`),
 )
@@ -292,13 +308,28 @@ watch(
 
       <div class="media-header">
         <div class="media-poster">
-          <VImg :src="posterImage" cover class="media-poster-img object-cover aspect-w-2 aspect-h-3">
-            <template #placeholder>
-              <div class="w-full h-full">
-                <VSkeletonLoader class="object-cover aspect-w-2 aspect-h-3" />
-              </div>
-            </template>
-          </VImg>
+          <div class="media-poster-frame">
+            <VImg v-if="displayImage" :src="displayImage" class="media-poster-blur" cover />
+            <VImg :src="displayImage" contain class="media-poster-img">
+              <template #placeholder>
+                <div class="w-full h-full">
+                  <VSkeletonLoader class="media-poster-skeleton" />
+                </div>
+              </template>
+            </VImg>
+          </div>
+          <div v-if="imageList.length > 1" class="media-poster-thumbs">
+            <button
+              v-for="img in imageList"
+              :key="img"
+              type="button"
+              class="media-poster-thumb"
+              :class="{ 'media-poster-thumb--active': img === displayImage }"
+              @click="activeImage = img"
+            >
+              <VImg :src="img" cover class="media-poster-thumb-img" />
+            </button>
+          </div>
         </div>
 
         <div class="media-title">
@@ -355,7 +386,7 @@ watch(
               <template #prepend>
                 <VIcon icon="mdi-shopping-outline" />
               </template>
-              搜亚马逊
+              打开亚马逊
             </VBtn>
 
             <VBtn
@@ -377,8 +408,13 @@ watch(
 
       <div class="media-overview">
         <div class="media-overview-left">
+          <h2 class="media-section-title">历史走势</h2>
           <div class="media-overview-card">
-            <h2>商品概览</h2>
+            <AmzTrendChart :points="points" :revisions="revisions" :loading="loading" />
+          </div>
+
+          <h2 class="media-section-title">商品概览</h2>
+          <div class="media-overview-card">
             <p v-if="description">{{ description }}</p>
             <ul v-if="crewFacts.length" class="media-crew">
               <li v-for="fact in crewFacts" :key="fact.label">
@@ -415,7 +451,7 @@ watch(
           </div>
 
           <template v-if="bullets.length">
-            <h2 class="py-4">五点描述</h2>
+            <h2 class="media-section-title">五点描述</h2>
             <div class="media-overview-card">
               <ul class="amz-detail-bullets">
                 <li v-for="(line, index) in bullets" :key="index">{{ line }}</li>
@@ -424,7 +460,7 @@ watch(
           </template>
 
           <template v-if="Object.keys(attributes).length">
-            <h2 class="py-4">商品属性</h2>
+            <h2 class="media-section-title">商品属性</h2>
             <div class="media-overview-card">
               <ul class="media-crew">
                 <li v-for="(value, key) in attributes" :key="key">
@@ -436,7 +472,7 @@ watch(
           </template>
 
           <template v-if="aplusBlocks.length">
-            <h2 class="py-4">A+ 图文</h2>
+            <h2 class="media-section-title">A+ 图文</h2>
             <div class="media-overview-card amz-detail-aplus">
               <div v-for="(block, index) in aplusBlocks" :key="index" class="amz-detail-aplus__row">
                 <VImg v-if="block.image || block.url" :src="block.image || block.url" cover class="amz-detail-aplus__img" />
@@ -445,18 +481,8 @@ watch(
             </div>
           </template>
 
-          <h2 class="py-4">历史走势</h2>
-          <div class="media-overview-card">
-            <AmzTrendChart :points="points" :revisions="revisions" :loading="loading" />
-          </div>
-
-          <h2 class="py-4">1688 货源成本</h2>
-          <div class="media-overview-card">
-            <AmzCostPanel :asin="asin" :title="title" :price-usd="price" @updated="loadDetail" />
-          </div>
-
           <template v-if="revisions.length">
-            <h2 class="py-4">内容变更记录</h2>
+            <h2 class="media-section-title">内容变更记录</h2>
             <div class="media-overview-card">
               <AmzRevisionList :items="revisions" />
             </div>
@@ -473,6 +499,10 @@ watch(
               <span class="media-fact-value" :class="{ num: fact.num }">{{ fact.value }}</span>
             </div>
           </div>
+
+          <div class="media-overview-card amz-cost-card">
+            <AmzCostPanel :asin="asin" :title="title" :price-usd="price" @updated="loadDetail" />
+          </div>
         </div>
       </div>
 
@@ -485,7 +515,7 @@ watch(
           :get-item-key="(item: any) => item.asin"
         >
           <template #title>
-            <h2 class="py-4">变体<span class="text-medium-emphasis text-body-2 ms-2">{{ variants.count }} 个</span></h2>
+            <h2 class="media-section-title">变体<span class="text-medium-emphasis text-body-2 ms-2">{{ variants.count }} 个</span></h2>
           </template>
           <template #item="{ item }">
             <div class="amz-rail-card" :class="{ 'amz-rail-card--active': item.selected }" @click="openVariant(item)">
@@ -515,7 +545,7 @@ watch(
           :get-item-key="(item: any) => item.asin"
         >
           <template #title>
-            <h2 class="py-4">
+            <h2 class="media-section-title">
               推荐
               <span class="text-medium-emphasis text-body-2 ms-2">同细分类目 · 本地已采商品</span>
             </h2>
@@ -544,7 +574,7 @@ watch(
           :get-item-key="(item: any) => item.asin"
         >
           <template #title>
-            <h2 class="py-4">
+            <h2 class="media-section-title">
               相似产品
               <span class="text-medium-emphasis text-body-2 ms-2">同细分类目 · 价格相近</span>
             </h2>
@@ -606,6 +636,15 @@ watch(
   background-image: none;
   filter: blur(2px);
   opacity: 0.55;
+  /* 高度固定 384px，图片硬切边会在 header 下方留一道横线，用纵向 + 横向渐隐收掉。 */
+  -webkit-mask-image:
+    linear-gradient(to bottom, #000 0%, #000 55%, transparent 96%),
+    linear-gradient(to right, transparent 0%, #000 6%, #000 94%, transparent 100%);
+  mask-image:
+    linear-gradient(to bottom, #000 0%, #000 55%, transparent 96%),
+    linear-gradient(to right, transparent 0%, #000 6%, #000 94%, transparent 100%);
+  -webkit-mask-composite: source-in;
+  mask-composite: intersect;
 }
 
 .media-page {
@@ -644,6 +683,70 @@ watch(
     0 1px 2px -1px rgba(0, 0, 0, 0.1);
   inline-size: 8rem;
   background: var(--v-theme-surface);
+  padding: 0.25rem;
+}
+
+/* 商品主图是方图，海报位是 2:3 竖版：底层同图模糊填充，上层 contain 完整显示。 */
+.media-poster-frame {
+  position: relative;
+  aspect-ratio: 2 / 3;
+  overflow: hidden;
+  border-radius: calc(var(--app-surface-radius) - 2px);
+  background: rgb(var(--v-theme-surface-variant));
+}
+
+.media-poster-blur {
+  position: absolute;
+  inset: 0;
+  filter: blur(16px) saturate(1.15);
+  opacity: 0.45;
+  transform: scale(1.15);
+}
+
+.media-poster-img {
+  position: relative;
+  inline-size: 100%;
+  block-size: 100%;
+}
+
+.media-poster-skeleton {
+  inline-size: 100%;
+  block-size: 100%;
+  aspect-ratio: 2 / 3;
+}
+
+.media-poster-thumbs {
+  display: flex;
+  gap: 0.25rem;
+  margin-block-start: 0.3125rem;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.media-poster-thumbs::-webkit-scrollbar {
+  display: none;
+}
+
+.media-poster-thumb {
+  flex: 0 0 1.875rem;
+  inline-size: 1.875rem;
+  block-size: 1.875rem;
+  overflow: hidden;
+  border: 1px solid var(--mp-border);
+  border-radius: 6px;
+  background: rgb(var(--v-theme-surface));
+  cursor: pointer;
+  padding: 0;
+}
+
+.media-poster-thumb--active {
+  border-color: rgb(var(--v-theme-primary));
+  box-shadow: 0 0 0 1px rgb(var(--v-theme-primary));
+}
+
+.media-poster-thumb-img {
+  inline-size: 100%;
+  block-size: 100%;
 }
 
 @media (width >= 768px) {
@@ -703,12 +806,21 @@ watch(
   }
 }
 
-/* 商品标题远长于影视标题，限制三行，避免挤压操作区。 */
+/* 商品标题远长于影视标题：正文级字号 + 四行，保证完整标题不出现省略号。 */
 .media-title > h1 > div:first-child {
   display: -webkit-box;
   overflow: hidden;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
+  -webkit-line-clamp: 4;
+  font-size: 1.375rem;
+  line-height: 1.875rem;
+}
+
+@media (width >= 1280px) {
+  .media-title > h1 > div:first-child {
+    font-size: 1.375rem;
+    line-height: 1.875rem;
+  }
 }
 
 .media-attributes {
@@ -759,6 +871,49 @@ watch(
   border: 1px solid var(--mp-border);
   border-radius: var(--app-surface-radius);
   background: rgb(var(--v-theme-surface));
+}
+
+/* 左栏区块标题：与上方卡片留 1.5rem，与自身卡片留 0.75rem。 */
+.media-section-title {
+  margin-block: 1.5rem 0.75rem;
+  font-size: 1.125rem;
+  font-weight: 600;
+  line-height: 1.75rem;
+}
+
+.media-overview-left > .media-section-title:first-child {
+  margin-block-start: 0;
+}
+
+.media-overview-right > * + * {
+  margin-block-start: 1rem;
+}
+
+.amz-cost-card {
+  padding: 1rem;
+}
+
+.amz-cost-card :deep(.amz-cost) {
+  gap: 0.5rem;
+}
+
+.amz-cost-card :deep(.amz-cost__head) {
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+
+.amz-cost-card :deep(.amz-cost__confirmed) {
+  flex-direction: column;
+}
+
+.amz-cost-card :deep(.amz-cost__thumb) {
+  inline-size: 100%;
+  block-size: auto;
+  aspect-ratio: 1 / 1;
+}
+
+.amz-cost-card :deep(.amz-cost__item) {
+  align-items: flex-start;
 }
 
 .media-overview-card + .media-overview-card {

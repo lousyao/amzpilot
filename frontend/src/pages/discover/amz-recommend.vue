@@ -1,26 +1,26 @@
 <script setup lang="ts">
 import { onActivated, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { useToast } from 'vue-toastification'
 import ProductRail from '@/components/amz/ProductRail.vue'
-import ProductDetailDrawer from '@/components/amz/ProductDetailDrawer.vue'
 import { getAmzHome, type AmzProduct, type AmzSection } from '@/api/amz'
 import { useAmzSiteStore } from '@/stores'
 
 const toast = useToast()
+const router = useRouter()
 const siteStore = useAmzSiteStore()
 const sections = ref<AmzSection[]>([])
 const total = ref(0)
 const loading = ref(true)
-const selectedProduct = ref<AmzProduct | null>(null)
-const detailOpen = ref(false)
 
 /** 采集在后台持续增长，隔一段时间回到本页要重新取数，避免一直看旧榜单。 */
 const REFRESH_INTERVAL_MS = 60_000
 let lastLoadedAt = 0
 
+/** 详情只有一套页面式实现，全站统一跳 /amz/product。 */
 function openDetail(product: AmzProduct) {
-  selectedProduct.value = product
-  detailOpen.value = true
+  if (!product?.asin) return
+  router.push({ path: '/amz/product', query: { asin: product.asin, site_id: String(siteStore.siteId || 1) } })
 }
 
 async function loadHome(force = false) {
@@ -91,8 +91,6 @@ watch(
         @select="openDetail"
       />
     </template>
-
-    <ProductDetailDrawer v-model="detailOpen" :product="selectedProduct" />
   </div>
 </template>
 
