@@ -26,16 +26,16 @@ namespace AmzPilot.Services
         };
 
         /// 释放全部内置资源到 exe 同级目录（存在性检查：已存在跳过，缺失补齐）。
-        public static void Deploy()
+        public static void Deploy(Action<string> log = null)
         {
             foreach (Tuple<string, string> entry in BundledFiles)
             {
-                DeployOne(entry.Item1, entry.Item2);
+                DeployOne(entry.Item1, entry.Item2, log);
             }
         }
 
         /// 目标文件不存在时从嵌入资源写入；已存在时跳过（不覆盖）。
-        private static void DeployOne(string resourceName, string relativePath)
+        private static void DeployOne(string resourceName, string relativePath, Action<string> log = null)
         {
             string targetPath = Path.Combine(AppConfig.BASE_DIR, relativePath);
             if (File.Exists(targetPath))
@@ -48,7 +48,9 @@ namespace AmzPilot.Services
                 {
                     if (src == null)
                     {
+                        // 老 exe 里没有这个资源：不能静默，否则用户只会看到 nginx 起不来
                         Debug.WriteLine("嵌入资源不存在: " + resourceName);
+                        if (log != null) log.Warn("面板内置资源缺失: " + resourceName + "（" + relativePath + "）");
                         return;
                     }
                     string dir = Path.GetDirectoryName(targetPath);
@@ -60,11 +62,13 @@ namespace AmzPilot.Services
                     {
                         src.CopyTo(dst);
                     }
+                    if (log != null) log.Info("已释放内置配置模板: " + relativePath);
                 }
             }
             catch (Exception ex)
             {
                 Debug.WriteLine("释放内置资源失败 " + resourceName + ": " + ex.Message);
+                if (log != null) log.Warn("释放内置资源失败 " + relativePath + ": " + ex.Message);
             }
         }
     }

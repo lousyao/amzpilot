@@ -157,6 +157,14 @@ def build_backend_package() -> Path:
                 shutil.copy2(path, config_dst / path.name)
                 copied += 1
 
+    # nginx 配置模板也随后端包下发一份：面板 config\ 缺失（换 exe / 手删 / 权限失败）时，
+    # 启动器会从这里补齐，避免 nginx 因缺 nginx.conf 直接不起
+    for name in ("nginx.conf", "common.conf"):
+        src = ROOT / "launcher" / "assets" / name
+        if src.is_file():
+            shutil.copy2(src, config_dst / name)
+            copied += 1
+
     for name in INCLUDE_FILES:
         src = BACKEND / name
         if src.is_file():

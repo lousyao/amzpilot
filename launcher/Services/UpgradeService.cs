@@ -325,6 +325,10 @@ namespace AmzPilot.Services
             catch { }
             if (string.IsNullOrEmpty(want)) return true;
 
+            // 依赖只能装进 venv：新装目录 / 老布局升级时 venv 还不存在，
+            // 必须先建好运行时，否则整次升级会被判成"运行依赖安装失败"。
+            EnvironmentSetup.EnsurePythonRuntime(log);
+
             string venvDir = AppConfig.VENV_DIR;
             if (AppConfig.GetVenvPython() == null)
             {

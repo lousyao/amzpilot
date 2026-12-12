@@ -90,14 +90,24 @@ namespace AmzPilot.Services
             tarUnavailable = false;
             EnsureTar(log);
             EnsureNginx(log);
-            MigrateLegacyRuntime(log);
-            EnsurePythonAmz(log);
-            EnsureVenv(log);
+            EnsurePythonRuntime(log);
             EnsureBackend(log);
             EnsureDeps(log);
             EnsureWeb(log);
             SyncNginxConfigs(log);
             RenderNginxConf(log);
+        }
+
+        /// <summary>
+        /// 确保 Python 运行时（原版形态）：旧布局迁移 → 便携解释器 → venv。
+        /// 升级流程装依赖前必须先调这个，否则新装/老布局设备上没有 venv，
+        /// EnsureDeps 会直接报"虚拟环境未就绪"并把整次升级判为失败。
+        /// </summary>
+        public static void EnsurePythonRuntime(Action<string> log)
+        {
+            MigrateLegacyRuntime(log);
+            EnsurePythonAmz(log);
+            EnsureVenv(log);
         }
 
         /// <summary>
@@ -990,7 +1000,31 @@ namespace AmzPilot.Services
                 string dest = Path.Combine(AppConfig.NGINX_CONFIG_DIR, name);
                 if (!File.Exists(src))
                 {
-                    log.Warn("未找到配置文件 " + src);
+                    // 模板缺失（新装目录、或换了 exe 但 config\ 没同步）时先自愈：
+                    // ① 从 exe 内嵌资源重新释放；② 再从后端包 config\ 取。
+                    // 都失败才算真的缺，否则 nginx 会因为 mime.types/nginx.conf 缺失直接退出。
+                    BundledResources.Deploy(log);
+                    if (!File.Exists(src))
+                    {
+                        string fromBackend = Path.Combine(AppConfig.BACKEND_DIR, "config", name);
+                        if (File.Exists(fromBackend))
+                        {
+                            try
+                            {
+                                Directory.CreateDirectory(AppConfig.PANEL_CONFIG_DIR);
+                                File.Copy(fromBackend, src, true);
+                                log.Info("已从后端程序包补齐配置模板: " + name);
+                            }
+                            catch (Exception ex)
+                            {
+                                log.Warn("补齐配置模板失败 " + name + ": " + ex.Message);
+                            }
+                        }
+                    }
+                }
+                if (!File.Exists(src))
+                {
+                    log.Error("缺少 nginx 配置模板 " + src + "（可从后端的 config\\ 复制，或重装面板）");
                     continue;
                 }
                 try
