@@ -34,6 +34,7 @@ from app.db.models.amz import (
 )
 from app.db.session import AsyncSessionFactory
 from app.runtime.log import logger
+from app.runtime.stop import runtime_stop_state
 from app.application.amz.site import (
     DEFAULT_UA,
     merged_settings,
@@ -346,6 +347,10 @@ def build_lazy_body(items: list[Any], node_id: str) -> dict[str, Any]:
     }
 
 
+class CollectorStopped(RuntimeError):
+    """系统进入停止阶段后从采集循环中逃出的信号，不是采集错误。"""
+
+
 class AmazonCollector:
     """按站点配置抓取并写入 Amazon 业务表。"""
 
@@ -356,6 +361,20 @@ class AmazonCollector:
         self._request_count = 0
         self._blocked = False
         self._block_reason = ""
+
+    @property
+    def should_stop(self) -> bool:
+        """是否该在下一个安全点结束采集。
+
+        沿用 MP 的 ``runtime_stop_state`` 契约：面板停止服务或进程收到退出信号后，
+        采集不能在后台继续跑满优雅停机时长，否则只能被强杀。
+        """
+        return self._blocked or runtime_stop_state.is_system_stopped
+
+    def _raise_if_stopped(self) -> None:
+        """停止阶段直接抛出 CollectorStopped，由采集循环统一收尾。"""
+        if runtime_stop_state.is_system_stopped:
+            raise CollectorStopped("系统正在停止，中止采集")
 
     async def _client(self) -> httpx.AsyncClient:
         """构造带站点 Cookie/UA/代理的异步 HTTP 客户端。"""
@@ -369,7 +388,9 @@ class AmazonCollector:
 
     async def _fetch(self, client: httpx.AsyncClient, url: str) -> str:
         """按站点请求间隔访问并返回 HTML。"""
+        self._raise_if_stopped()
         await asyncio.sleep(self.site.request_interval)
+        self._raise_if_stopped()
         try:
             response = await asyncio.wait_for(client.get(url), timeout=self.site.timeout + 15)
         except asyncio.TimeoutError as error:
@@ -404,7 +425,9 @@ class AmazonCollector:
         referer: str,
     ) -> str:
         """请求 ACP nextPage 接口，补齐首屏未渲染的商品卡片。"""
+        self._raise_if_stopped()
         await asyncio.sleep(self.site.request_interval)
+        self._raise_if_stopped()
         try:
             response = await asyncio.wait_for(
                 client.post(
@@ -620,8 +643,8 @@ class AmazonCollector:
             visited: set[str] = set()
             consecutive_errors = 0
             while queue and processed < batch_size:
-                if getattr(self, "_blocked", False):
-                    logger.warning("[amz] 检测到风控信号，停止本轮类目树展开")
+                if self.should_stop:
+                    logger.warning("[amz] 系统停止或检测到风控信号，结束本轮类目树展开")
                     break
                 node = queue.pop(0)
                 if node.node_id in visited:
@@ -685,6 +708,9 @@ class AmazonCollector:
                             f"{'叶子，商品 ' + str(product_count) + ' 件' if is_leaf else '继续待展开'}"
                         ),
                     )
+                except CollectorStopped:
+                    logger.info("[amz] 系统正在停止，结束本轮类目展开")
+                    break
                 except Exception as error:
                     errors += 1
                     consecutive_errors += 1
@@ -900,6 +926,7 @@ class AmazonCollector:
         pages = 1
 
         while True:
+            self._raise_if_stopped()
             # 每个分页最多有 50 个 ASIN，但服务端只渲染 30 个；
             # 剩余 20 个由 ACP nextPage 接口返回，不能只靠翻页。
             lazy = parse_lazy_config(current_html)
@@ -978,8 +1005,8 @@ class AmazonCollector:
         errors = 0
         async with await self._client() as client:
             for index, node in enumerate(rows, start=1):
-                if self._blocked:
-                    logger.warning("[amz] 检测到风控信号，停止本轮商品采集")
+                if self.should_stop:
+                    logger.warning("[amz] 系统停止或检测到风控信号，结束本轮商品采集")
                     break
                 try:
                     html = await self._fetch(client, node.url)
@@ -1008,6 +1035,9 @@ class AmazonCollector:
                         products_total=products_total,
                         message=f"商品采集：{node.name}，本类目 {len(products)} 件，累计 {products_total} 件",
                     )
+                except CollectorStopped:
+                    logger.info("[amz] 系统正在停止，结束本轮商品采集")
+                    break
                 except Exception as error:
                     errors += 1
                     logger.warning(
@@ -1026,12 +1056,15 @@ class AmazonCollector:
         }
 
 
-async def recover_stale_runs() -> int:
+async def recover_stale_runs(*, only_previous_process: bool = False) -> int:
     """收尾上一个进程遗留的 running 采集记录。
 
     采集运行在进程内执行，进程被杀/重启后记录会永久停在 running，
     而 ``collect_due_sites`` 会因此一直判为“已有任务运行中”，采集彻底停摆。
     这里把「启动时间早于本进程」或「超过兜底时长」的 running 记录置为 interrupted。
+
+    :param only_previous_process: 只回收早于本进程的记录（手动采集入口用），
+        避免把本进程正在跑的长任务按兜底时长误判为遗留。
     """
     now = datetime.now()
     cutoff = PROCESS_STARTED_AT - timedelta(minutes=1)
@@ -1043,7 +1076,11 @@ async def recover_stale_runs() -> int:
         site_ids: set[int] = set()
         for run in rows:
             started = run.started_at or now
-            if started < cutoff or now - started > STALE_RUN_MAX_AGE:
+            if only_previous_process:
+                stale = started < cutoff
+            else:
+                stale = started < cutoff or now - started > STALE_RUN_MAX_AGE
+            if stale:
                 run.status = "failed"
                 run.finished_at = now
                 run.message = (run.message or "") + "（采集进程中断，已自动收尾）"
@@ -1084,6 +1121,9 @@ async def collect_due_sites() -> dict[str, Any]:
         ]
     results: list[dict[str, Any]] = []
     for site_id, name, last_collect_at, settings in site_rows:
+        if runtime_stop_state.is_system_stopped:
+            logger.info("[amz] 系统正在停止，不再调度新的站点采集")
+            break
         interval = max(1, int(settings.get("interval_minutes", 720)))
         due = last_collect_at is None or (datetime.now() - last_collect_at).total_seconds() >= interval * 60
         if not due:
@@ -1255,6 +1295,17 @@ async def _collect_site_inner(
                 current.last_error = "" if errors == 0 else message
                 await db.commit()
         return {"run_id": run.id, "status": status, "message": message, **tree_stats, **product_stats}
+    except CollectorStopped:
+        # 面板停止服务 / 进程退出时走这里：把 run 收尾成 interrupted，
+        # 不再继续请求 Amazon，让 Uvicorn 的优雅停机能在面板超时前完成。
+        logger.info(f"[amz] 采集被系统停止中断：run={run.id}")
+        await _finish_run(
+            run.id,
+            "interrupted",
+            "系统正在停止，采集已中止",
+            {"request_count": collector._request_count},
+        )
+        return {"run_id": run.id, "status": "interrupted", "message": "系统正在停止，采集已中止"}
     except Exception as error:
         logger.exception(f"[amz] 采集失败：{error}")
         await _finish_run(run.id, "failed", str(error), {"error": str(error)})

@@ -44,6 +44,7 @@ from app.db.models.amz import (
 )
 from app.db.session import AsyncSessionFactory
 from app.runtime.log import logger
+from app.runtime.stop import runtime_stop_state
 
 _ASIN_RE = re.compile(r"^[A-Z0-9]{10}$")
 _DETAIL_LOCK = asyncio.Lock()
@@ -1157,6 +1158,10 @@ async def process_detail_queue(limit: int = 4) -> dict[str, Any]:
             ids = [row.id for row in rows]
         results = []
         for detail_id in ids:
+            # 与采集器同一契约：面板停止服务后不再开新的详情请求，避免拖住优雅停机。
+            if runtime_stop_state.is_system_stopped:
+                logger.info("[amz] 系统正在停止，结束本轮详情队列")
+                break
             results.append(await enrich_detail(detail_id))
             # 串行 + 间隔抖动：连续打开详情页太快容易触发风控。
             await asyncio.sleep(6 + random.random() * 4)

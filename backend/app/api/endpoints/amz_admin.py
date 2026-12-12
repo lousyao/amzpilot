@@ -328,6 +328,11 @@ async def start_collection(
     _: Any = Depends(get_current_active_manage_user_async),
 ) -> dict[str, Any]:
     """把采集放入 MP 后台任务登记器，立即返回运行已提交。"""
+    # 进程被杀/重启会留下永远 running 的记录，导致手动采集一直 409。
+    # 进入本次会话前先按「早于本进程」的规则收尾一次（只碰上一进程遗留的记录）。
+    from app.application.amz.collector import recover_stale_runs
+
+    await recover_stale_runs(only_previous_process=True)
     async with AsyncSessionFactory() as db:
         await ensure_default_site(db)
         if payload.site_id:
