@@ -392,7 +392,14 @@ namespace AmzPilot.Services
 
             log.Info("下载运行依赖包（几百 MB，首次较慢）...");
             string archive = Path.Combine(AppConfig.TMP_DIR, AppConfig.DepsAsset);
-            if (!DownloadFile(ResolveAssetUrl(AppConfig.DepsAsset, log), archive, log, false))
+            // 与后端包一样按版本走 tag 直链：每个 release 都带全套资产，避免 latest 的 CDN 缓存
+            bool ok = HttpDownloadToFile(
+                AppConfig.ReleaseAssetUrl(AppConfig.APP_VERSION, AppConfig.DepsAsset), archive, log, false, 1800);
+            if (!ok)
+            {
+                ok = DownloadFile(ResolveAssetUrl(AppConfig.DepsAsset, log), archive, log, false);
+            }
+            if (!ok)
             {
                 log.Error("依赖包下载失败（可检查代理 / 网络后重试）");
                 return;

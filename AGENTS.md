@@ -67,4 +67,60 @@ pwsh -File scripts\start-local.ps1 -Restart
 - 后端：http://127.0.0.1:3556 （`python -m app.main`）
 - 登录：`admin` / `AmzPilot123!`；重启后端后旧 token 失效，需重新登录
 
+## 原版基线（唯一参照，禁止另起一套）
+
+AmzPilot 是这三个成熟项目的组合改造，**运行方式、目录布局、依赖管理一律照抄原版**，
+只有原版依赖满足不了的新功能才允许引入新组件，并在本文件登记理由。
+
+| 仓库 | 在本项目里承担什么 | 必须照抄的点 |
+| --- | --- | --- |
+| `jxxghp/MoviePilot` | 后端（FastAPI，`app/main.py` 是入口，`CONFIG_DIR` 放配置与数据库，日志 `data/logs/moviepilot.log`，依赖声明 `pyproject.toml` + `uv.lock`） | 入口与配置/日志约定；依赖只认 `pyproject.toml` + `uv.lock`，禁止手写 requirements；MP 在容器里用 uv 装依赖，容器就是它的隔离层 |
+| `jxxghp/MoviePilot-Frontend` | 前端（Vue3 + Vite，`npm run build` 产出 `dist`，PWA 图标由 `scripts/generate-pwa-icons.mjs` 从源图生成） | 构建交给原版脚本，不要手改 `public/*` 图标（会被 prebuild 覆盖，要换源图）；`service-worker.js` / `sw.js` 缺失必须真 404 |
+| `developer-wlj/Windows-MoviePilot` | Windows 运行壳（.NET Framework 4.8 面板：下载运行时、拉起/停止进程、托盘、日志） | 目录布局、venv、启动命令、状态检测、代理注入、停止顺序（见下） |
+
+### Windows 形态的固定约定（源自 Windows-MoviePilot）
+
+```
+<安装目录>\
+├── MoviePilot-V3.exe / AmzPilot.exe   # 面板（.NET Framework 4.8，几百 KB，exe 不做业务）
+├── config\        app.ini、nginx.conf、common.conf（模板随 exe 释放，保存即生效）
+├── runtime\
+│   ├── Nginx\      nginx.exe + conf\（由 config 模板同步）+ logs\nginx.pid
+│   ├── Git\        便携 Git（需要时）
+│   ├── Python3.14.7\  便携 Python（python-build-standalone，install_only）
+│   ├── venv\       **虚拟环境：后端跑在这里**（venv\Scripts\python.exe）
+│   └── tar\        便携 bsdtar（系统无 tar 时才部署）
+├── server\<代码目录>  后端代码（原版是 server\MoviePilot-V3，本项目沿用 runtime\backend）
+└── logs\           面板日志
+```
+
+- **启动命令**：`.\runtime\venv\Scripts\python.exe .\server\<代码>\app\main.py`，工作目录为该代码目录。
+- **依赖装在 venv 里**（uv/pip），**绝不摊进解释器自带的 `Lib\site-packages`**——那是"没有隔离"的写法，
+  解释器一换、依赖一升级就互相污染，原版从不这么做。
+- **状态检测不靠 HTTP 猜**：nginx 读 `runtime\Nginx\logs\nginx.pid` 并校验进程名；Python 用系统
+  PowerShell 查进程命令行特征（可执行文件在 `runtime\` 且命令行含 `app\main.py`）。
+- **代理注入**：启动后端时注入 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY`（大小写各一份），
+  并用 `NO_PROXY` 排除 `localhost` `127.0.0.1` `::1` 与 `10/8` `172.16/12` `192.168/16` `169.254/16`。
+- **停止顺序**：先停 Python（优雅信号 → 超时强杀），再 `nginx -s quit` → 校验 PID → 兜底 Kill。
+- **卸载/升级不碰 `data\`**：用户数据与运行时代码分离。
+
+### 本项目相对原版的**有意差异**（改之前必须同步这里）
+
+- 端口：站点 **3555**、API **3556**（原版 MP 默认 3001；本项目沿用 `scripts/start-local.ps1` 的约定）。
+- 后端代码目录：`runtime\backend`（原版 `server\MoviePilot-V3`）。
+- 浏览器：用 MP 自带的 `cloakbrowser`（反检测 Chromium），**不自己造浏览器、不常驻 CDP 9222**。
+- 资产分发：后端包 `AmzPilot-backend.zip`、依赖 `AmzPilot-deps.zip`、nginx `AmzPilot-nginx.zip`
+  全部走 GitHub Release，**每个 release 都带全套资产**，下载一律走 tag 直链（`releases/latest`
+  有 CDN 缓存，会给回旧包），发版后必须下载回来比对条目数。
+
+### 踩过的坑（写死，不许再犯）
+
+1. 启动器不要自己写：用 Windows-MoviePilot 那套面板。
+2. 运行时资源（nginx / python / 依赖）不要塞进 exe：exe 只做启动器，保持几百 KB。
+3. 后端包必须含 mypyc 的 `*.pyd`（`app/application/site/sites.cp314-win_amd64.pyd`），
+   出包自检为 0 个 `.pyd` 直接拒绝发布。
+4. 安装/升级都要校验包内 `VERSION` + `*.pyd`，不合格整包丢弃，不要"先装上去再说"。
+5. 后端起不来时先看 `logs\backend.log`（面板已把后端 stdout/stderr 落盘）。
+
+
 

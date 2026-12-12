@@ -332,7 +332,15 @@ namespace AmzPilot.Services
 
             string archive = Path.Combine(AppConfig.TMP_DIR, AppConfig.DepsAsset);
             log.Info("依赖版本变化（" + (have ?? "无") + " → " + want + "），下载依赖包...");
-            if (!EnvironmentSetup.HttpDownloadToFile(EnvironmentSetup.ResolveAssetUrl(AppConfig.DepsAsset, log), archive, log, false, 1800))
+            // 每个 release 都带全套资产：先按当前版本 tag 直链，失败再走 Release 列表解析
+            bool downloaded = EnvironmentSetup.HttpDownloadToFile(
+                AppConfig.ReleaseAssetUrl(AppConfig.APP_VERSION, AppConfig.DepsAsset), archive, log, false, 1800);
+            if (!downloaded)
+            {
+                downloaded = EnvironmentSetup.HttpDownloadToFile(
+                    EnvironmentSetup.ResolveAssetUrl(AppConfig.DepsAsset, log), archive, log, false, 1800);
+            }
+            if (!downloaded)
             {
                 return false;
             }
