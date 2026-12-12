@@ -240,32 +240,36 @@ namespace AmzPilot.Services
             try
             {
                 string backup = AppConfig.BACKEND_DIR + ".bak";
-                if (Directory.Exists(backup)) Directory.Delete(backup, true);
-                if (Directory.Exists(AppConfig.BACKEND_DIR)) Directory.Move(AppConfig.BACKEND_DIR, backup);
-                ZipFile.ExtractToDirectory(archive, AppConfig.BACKEND_DIR);
-                if (AppConfig.GetBackendEntry() == null)
+                string staging = AppConfig.BACKEND_DIR + ".new";
+                // 先完整解压到 .new 并校验，全部通过后才替换现有目录。
+                // 这样解压途中被打断（进程被结束 / 断电）只会留下 .new，不会留下缺文件的 backend。
+                try { if (Directory.Exists(staging)) Directory.Delete(staging, true); } catch { }
+                int files = ZipExtract(archive, staging, log);
+                if (files <= 0) return false;
+                if (!File.Exists(Path.Combine(staging, AppConfig.BackendEntryName)))
                 {
-                    // 新包不完整：回滚旧版本
-                    try { Directory.Delete(AppConfig.BACKEND_DIR, true); } catch { }
-                    if (Directory.Exists(backup)) Directory.Move(backup, AppConfig.BACKEND_DIR);
+                    log.Error("后端程序包缺少入口文件 " + AppConfig.BackendEntryName + "，保留本地版本");
+                    try { Directory.Delete(staging, true); } catch { }
                     return false;
                 }
-                // 版本校验：包内 VERSION 必须等于目标 tag，否则回滚（防止缓存旧包）
+                // 版本校验：包内 VERSION 必须等于目标 tag，否则丢弃（防止缓存旧包）
                 string want = tag.TrimStart('v', 'V');
                 string have = null;
                 try
                 {
-                    string versionFile = Path.Combine(AppConfig.BACKEND_DIR, AppConfig.VersionFileName);
+                    string versionFile = Path.Combine(staging, AppConfig.VersionFileName);
                     if (File.Exists(versionFile)) have = File.ReadAllText(versionFile).Trim().TrimStart('v', 'V');
                 }
                 catch { }
                 if (!string.IsNullOrEmpty(have) && !string.Equals(have, want, StringComparison.OrdinalIgnoreCase))
                 {
-                    log.Error("后端包版本不一致（下载到 " + have + "，目标 " + want + "），回滚并稍后重试");
-                    try { Directory.Delete(AppConfig.BACKEND_DIR, true); } catch { }
-                    if (Directory.Exists(backup)) Directory.Move(backup, AppConfig.BACKEND_DIR);
+                    log.Error("后端包版本不一致（下载到 " + have + "，目标 " + want + "），保留本地版本并稍后重试");
+                    try { Directory.Delete(staging, true); } catch { }
                     return false;
                 }
+                try { if (Directory.Exists(backup)) Directory.Delete(backup, true); } catch { }
+                if (Directory.Exists(AppConfig.BACKEND_DIR)) Directory.Move(AppConfig.BACKEND_DIR, backup);
+                Directory.Move(staging, AppConfig.BACKEND_DIR);
                 try { if (Directory.Exists(backup)) Directory.Delete(backup, true); } catch { }
                 log.Info("后端程序包已更新: " + AppConfig.BACKEND_DIR);
                 return true;
@@ -278,6 +282,25 @@ namespace AmzPilot.Services
             finally
             {
                 try { if (File.Exists(archive)) File.Delete(archive); } catch { }
+            }
+        }
+
+        /// <summary>解压 zip 到目标目录；成功返回解压出的文件数，失败返回 0（已记日志并清理半成品）。</summary>
+        internal static int ZipExtract(string archive, string destDir, Action<string> log)
+        {
+            try
+            {
+                Directory.CreateDirectory(destDir);
+                ZipFile.ExtractToDirectory(archive, destDir);
+                int n = Directory.GetFiles(destDir, "*", SearchOption.AllDirectories).Length;
+                log.Info("已解压后端程序包（" + n + " 个文件）");
+                return n;
+            }
+            catch (Exception ex)
+            {
+                log.Error("解压后端程序包失败: " + ex.Message);
+                try { if (Directory.Exists(destDir)) Directory.Delete(destDir, true); } catch { }
+                return 0;
             }
         }
 

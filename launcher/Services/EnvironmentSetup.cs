@@ -300,29 +300,49 @@ namespace AmzPilot.Services
         /// <summary>后端程序包：缺失即下载；已有则按 VERSION 与远端最新 tag 比较后决定是否更新。</summary>
         private static void EnsureBackend(Action<string> log)
         {
-            if (AppConfig.GetBackendEntry() != null)
+            if (AppConfig.IsBackendComplete())
             {
                 return; // 已就绪：更新由「检查更新 / 启动前版本比较」负责
             }
-            log.Info("未找到后端程序包，开始下载...");
+            if (AppConfig.GetBackendEntry() != null)
+            {
+                log.Warn(@"后端程序包不完整（缺少 app\main.py），重新下载安装...");
+            }
+            else
+            {
+                log.Info("未找到后端程序包，开始下载...");
+            }
             string archive = Path.Combine(AppConfig.TMP_DIR, AppConfig.BackendAsset);
             if (!DownloadFile(ResolveAssetUrl(AppConfig.BackendAsset, log), archive, log, false))
             {
                 log.Error("后端程序包下载失败（可检查代理 / 网络后重试）");
                 return;
             }
+            string staging = AppConfig.BACKEND_DIR + ".new";
             try
             {
-                if (Directory.Exists(AppConfig.BACKEND_DIR)) Directory.Delete(AppConfig.BACKEND_DIR, true);
-                ZipFile.ExtractToDirectory(archive, AppConfig.BACKEND_DIR);
+                // 先解压到临时目录并校验，再原子替换，避免解压中断留下残缺的 backend
+                if (UpgradeService.ZipExtract(archive, staging, log) <= 0) return;
+                if (!File.Exists(Path.Combine(staging, AppConfig.BackendEntryName))
+                    || !File.Exists(Path.Combine(staging, "app", "main.py")))
+                {
+                    log.Error("后端程序包不完整（缺少入口文件或 app 包）");
+                    return;
+                }
+                string backup = AppConfig.BACKEND_DIR + ".bak";
+                try { if (Directory.Exists(backup)) Directory.Delete(backup, true); } catch { }
+                if (Directory.Exists(AppConfig.BACKEND_DIR)) Directory.Move(AppConfig.BACKEND_DIR, backup);
+                Directory.Move(staging, AppConfig.BACKEND_DIR);
+                try { if (Directory.Exists(backup)) Directory.Delete(backup, true); } catch { }
                 log.Info("后端程序包安装完成: " + AppConfig.BACKEND_DIR);
             }
             catch (Exception ex)
             {
-                log.Error("解压后端程序包失败: " + ex.Message);
+                log.Error("安装后端程序包失败: " + ex.Message);
             }
             finally
             {
+                try { if (Directory.Exists(AppConfig.BACKEND_DIR + ".new")) Directory.Delete(AppConfig.BACKEND_DIR + ".new", true); } catch { }
                 TryDelete(archive);
             }
         }

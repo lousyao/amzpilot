@@ -164,6 +164,16 @@ namespace AmzPilot
             return File.Exists(entry) ? entry : null;
         }
 
+        /// <summary>
+        /// 后端程序包是否完整：只有入口文件、缺少 app 包（解压被打断的典型残留）视为不完整，
+        /// 需要重新下载，否则后端起不来只会报 ModuleNotFoundError。
+        /// </summary>
+        public static bool IsBackendComplete()
+        {
+            return GetBackendEntry() != null
+                && File.Exists(Path.Combine(BACKEND_DIR, "app", "main.py"));
+        }
+
         public static bool IsReady()
         {
             return GetPythonExe() != null && GetBackendEntry() != null;

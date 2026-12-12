@@ -233,7 +233,20 @@ namespace AmzPilot.Services
 
             log.Info("Python 后端已启动: " + Path.GetFileName(entryFile) + " (PID " + pythonPid + ")，端口 " + AppSettings.Current.BackendPort);
             log.Info("浏览器内核由后端 MP 浏览器栈按需下载与拉起（缓存 " + AppConfig.BROWSER_DIR + "）");
-            Thread.Sleep(1000);
+            // 启动后复查：后端缺模块 / 配置错误会秒退，这里必须报出来，
+            // 不能让日志停在"所有服务启动完成"而状态区一直是"已停止"。
+            bool alive = pythonPid > 0;
+            for (int i = 0; i < 6 && alive; i++)
+            {
+                Thread.Sleep(700);
+                if (!IsPythonProcessAlive(pythonPid)) alive = false;
+            }
+            if (pythonPid > 0 && !alive)
+            {
+                log.Error("Python 后端启动后立即退出（PID " + pythonPid + "），请检查 runtime\\backend 是否完整或点「检查更新」重新拉取");
+                log.Error("站点端口 " + AppSettings.Current.NginxPort + " 会因 upstream 不可用返回 502");
+                return;
+            }
             log.Info("所有服务启动完成");
         }
 
