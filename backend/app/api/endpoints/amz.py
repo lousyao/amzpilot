@@ -858,6 +858,128 @@ async def product_detail_refresh(
     return {"success": True, "asin": keyword, "queued": True, "message": "已进入详情采集队列"}
 
 
+@router.get("/products/{asin}/related", summary="商品变体 / 同类目推荐 / 相似产品")
+def product_related(
+    asin: str,
+    site_id: int | None = Query(default=None, ge=1),
+    limit: int = Query(default=20, ge=1, le=60),
+    _: TokenPayload = Depends(verify_token),
+) -> Any:
+    """详情页右侧/下方的三个横向区块。
+
+    - ``variants``：详情页变体矩阵（真实采集，来自 ``detail_json.variations``）
+    - ``ads``：同细分类目节点下 BSR 靠前的本地已采商品（Amazon 详情页的
+      Sponsored 广告位需要解析真实页面区块，当前采集未落库，这里给同节点样本）
+    - ``similar``：同节点、价格在本品 ±40% 区间的商品
+    """
+    keyword = asin.strip().upper()
+    conn = _connect_user()
+    if conn is None:
+        return {"variants": {}, "ads": [], "similar": []}
+
+    def _card(row: Any) -> dict[str, Any]:
+        return {
+            "asin": row["asin"],
+            "title": row["title"] or "",
+            "image_url": row["image_url"] or "",
+            "price": row["price"],
+            "rating": row["rating"],
+            "reviews": row["reviews"],
+            "bsr_root": row["bsr_root"],
+            "bsr_sub": row["bsr_sub"],
+            "url": row["product_url"] or f"https://www.amazon.com/dp/{row['asin']}",
+        }
+
+    with conn:
+        site = site_id
+        base = conn.execute(
+            "SELECT site_id, price FROM amz_products WHERE asin = ? ORDER BY last_seen DESC LIMIT 1",
+            (keyword,),
+        ).fetchone()
+        if not site:
+            site = base["site_id"] if base else 1
+
+        variants: dict[str, Any] = {}
+        drow = conn.execute(
+            "SELECT detail_json FROM amz_product_details WHERE asin = ? AND site_id = ? "
+            "ORDER BY fetched_at DESC, id DESC LIMIT 1",
+            (keyword, site),
+        ).fetchone()
+        if drow and drow["detail_json"]:
+            try:
+                detail_payload = json.loads(drow["detail_json"])
+            except (TypeError, ValueError):
+                detail_payload = {}
+            raw = (detail_payload or {}).get("variations") or {}
+            raw_items = raw.get("items") or []
+            if raw_items:
+                items: list[dict[str, Any]] = []
+                for item in raw_items[:24]:
+                    sub = conn.execute(
+                        "SELECT asin, title, image_url, price, product_url FROM amz_products "
+                        "WHERE asin = ? AND site_id = ? ORDER BY last_seen DESC LIMIT 1",
+                        (item.get("asin"), site),
+                    ).fetchone()
+                    items.append(
+                        {
+                            "asin": item.get("asin") or "",
+                            "values": item.get("values") or [],
+                            "selected": bool(item.get("selected")),
+                            "title": (sub["title"] if sub else "") or "",
+                            "image_url": (sub["image_url"] if sub else "")
+                            or f"https://images-na.ssl-images-amazon.com/images/P/{item.get('asin')}.01._SCLZZZZZZZ_.jpg",
+                            "price": sub["price"] if sub else None,
+                            "url": (sub["product_url"] if sub else "")
+                            or f"https://www.amazon.com/dp/{item.get('asin')}",
+                        }
+                    )
+                variants = {
+                    "dimensions": raw.get("dimensions") or [],
+                    "count": len(items),
+                    "items": items,
+                }
+
+        node = conn.execute(
+            "SELECT node_id FROM amz_product_categories WHERE asin = ? AND site_id = ? "
+            "ORDER BY level DESC, is_direct DESC LIMIT 1",
+            (keyword, site),
+        ).fetchone()
+        ads: list[dict[str, Any]] = []
+        similar: list[dict[str, Any]] = []
+        if node and node["node_id"]:
+            rows = conn.execute(
+                """
+                SELECT p.asin, p.title, p.image_url, p.price, p.rating, p.reviews,
+                       p.bsr_root, p.bsr_sub, p.product_url
+                FROM (
+                    SELECT DISTINCT asin
+                    FROM amz_product_categories
+                    WHERE node_id = ? AND site_id = ? AND asin <> ?
+                ) c
+                JOIN amz_products p ON p.asin = c.asin AND p.site_id = ?
+                ORDER BY (p.bsr_sub IS NULL), p.bsr_sub ASC, p.rating DESC
+                LIMIT ?
+                """,
+                (node["node_id"], site, keyword, site, max(limit, 20)),
+            ).fetchall()
+            pool = [_card(row) for row in rows]
+            ads = pool[:limit]
+            base_price = base["price"] if base else None
+            if base_price:
+                low, high = base_price * 0.6, base_price * 1.6
+                similar = [item for item in pool if item.get("price") and low <= item["price"] <= high][:limit]
+            if not similar:
+                similar = pool[:limit]
+
+    return {
+        "site_id": site,
+        "node_id": node["node_id"] if node else "",
+        "variants": variants,
+        "ads": ads,
+        "similar": similar,
+    }
+
+
 @router.get("/products/{asin}/trend", summary="Amazon 单品历史走势")
 def product_trend(
     asin: str,

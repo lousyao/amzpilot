@@ -4,7 +4,6 @@ import { useRoute, useRouter } from 'vue-router'
 import { useToast } from 'vue-toastification'
 import { useAmzSiteStore } from '@/stores'
 import ProductCard from '@/components/amz/ProductCard.vue'
-import ProductDetailDrawer from '@/components/amz/ProductDetailDrawer.vue'
 import CategoryTreeConfig from '@/components/amz/CategoryTreeConfig.vue'
 import {
   getAmzCategories,
@@ -41,8 +40,6 @@ const wasRunning = ref(false)
 const activeView = ref<'overview' | 'config'>('overview')
 const expandedNodes = ref<Set<string>>(new Set())
 const busyNodeId = ref<string | null>(null)
-const selectedProduct = ref<AmzProduct | null>(null)
-const detailOpen = ref(false)
 // 首屏加载站点时会改变 selectedSiteId，此阶段不触发 watch 的重复请求。
 let syncingSiteSelection = false
 
@@ -199,8 +196,11 @@ async function toggleAllCategories(enabled: boolean) {
 }
 
 function openDetail(product: AmzProduct) {
-  selectedProduct.value = product
-  detailOpen.value = true
+  // 与三库一致：详情走 MP 原生媒体详情那套页面式布局。
+  router.push({
+    path: '/amz/product',
+    query: { asin: product.asin, site_id: String(siteStore.siteId || 1) },
+  })
 }
 
 const productCards = computed<AmzProduct[]>(() =>
@@ -603,7 +603,6 @@ onUnmounted(() => {
       </template>
     </template>
 
-    <ProductDetailDrawer v-model="detailOpen" :product="selectedProduct" />
   </div>
 </template>
 

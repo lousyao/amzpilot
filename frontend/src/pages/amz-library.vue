@@ -1,9 +1,8 @@
 // @ts-nocheck
 <script setup lang="ts">
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useToast } from 'vue-toastification'
-import ProductDetailDrawer from '@/components/amz/ProductDetailDrawer.vue'
 import {
   addAmzLibraryItem,
   approveAmzPending,
@@ -17,6 +16,7 @@ import {
 import { useAmzSiteStore } from '@/stores'
 
 const route = useRoute()
+const router = useRouter()
 const toast = useToast()
 const siteStore = useAmzSiteStore()
 
@@ -79,8 +79,6 @@ const note = ref('')
 const removingAsin = ref<string | null>(null)
 const scanning = ref(false)
 const actingAsin = ref<string | null>(null)
-const detailOpen = ref(false)
-const detailProduct = ref<any | null>(null)
 const loadError = ref('')
 const isActive = ref(false)
 let lastLoadKey = ''
@@ -248,19 +246,12 @@ async function reject(item: AmzLibraryItem) {
   }
 }
 
-function openProduct(item: AmzLibraryItem) {  detailProduct.value = {
-    asin: item.asin,
-    title: item.title || item.asin,
-    image_url: item.image_url,
-    price: item.price,
-    rating: item.rating,
-    reviews: item.reviews,
-    category: item.category_name,
-    category_name: item.category_name,
-    url: item.product_url,
-    product_url: item.product_url,
-  }
-  detailOpen.value = true
+function openProduct(item: AmzLibraryItem) {
+  // 详情改成 MP 原生媒体详情那一套页面式布局，不再开抽屉卡片。
+  router.push({
+    path: '/amz/product',
+    query: { asin: item.asin, site_id: String(item.site_id || siteStore.siteId || 1) },
+  })
 }
 
 onMounted(() => {
@@ -455,8 +446,6 @@ watch(
         </VCardActions>
       </VCard>
     </VDialog>
-
-    <ProductDetailDrawer v-model="detailOpen" :product="detailProduct" />
   </div>
 </template>
 

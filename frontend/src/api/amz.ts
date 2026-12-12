@@ -147,6 +147,48 @@ export interface AmzRevisionList {
 export function getAmzProductRevisions(asin: string, limit = 50) {
   return api.get<AmzRevisionList>(
     `/amz/products/${encodeURIComponent(asin)}/revisions?limit=${limit}`,
+    { skipNavigationCancellation: true },
+  )
+}
+
+export interface AmzRelatedCard {
+  asin: string
+  title: string | null
+  image_url: string | null
+  price: number | null
+  rating: number | null
+  reviews: number | null
+  bsr_root: number | null
+  bsr_sub: number | null
+  url: string | null
+}
+
+export interface AmzRelatedVariant {
+  asin: string
+  values: string[]
+  selected: boolean
+  title?: string | null
+  image_url?: string | null
+  price?: number | null
+}
+
+export interface AmzProductRelated {
+  site_id: number
+  node_id: number | null
+  variants: {
+    dimensions: string[]
+    count: number
+    items: AmzRelatedVariant[]
+  }
+  ads: AmzRelatedCard[]
+  similar: AmzRelatedCard[]
+}
+
+export function getAmzProductRelated(asin: string, siteId?: number | null, limit = 20) {
+  // 详情页横滑区块在路由切换时会被请求优化器取消，这里只读接口不参与导航中断。
+  return api.get<AmzProductRelated>(
+    `/amz/products/${encodeURIComponent(asin)}/related?site_id=${siteId ?? 0}&limit=${limit}`,
+    { skipNavigationCancellation: true },
   )
 }
 
@@ -506,12 +548,16 @@ export function getAmzDiscover(category: string, page = 1, count = 30, sort: Amz
 
 export function getAmzProductDetail(asin: string, siteId?: number) {
   const query = siteId ? `?site_id=${siteId}` : ''
-  return api.get<AmzProductDetail>(`/amz/products/${encodeURIComponent(asin)}${query}`)
+  // 详情页是长驻页面，导航中断会让页面只剩骨架，这里不参与取消。
+  return api.get<AmzProductDetail>(`/amz/products/${encodeURIComponent(asin)}${query}`, {
+    skipNavigationCancellation: true,
+  })
 }
 
 export function getAmzProductTrend(asin: string, limit = 200, rangeDays = 0) {
   return api.get<AmzProductTrend>(
     `/amz/products/${encodeURIComponent(asin)}/trend?limit=${limit}&range_days=${rangeDays}`,
+    { skipNavigationCancellation: true },
   )
 }
 

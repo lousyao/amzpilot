@@ -275,6 +275,14 @@ const router = createRouter({
           },
         },
         {
+          path: '/amz/product',
+          component: () => import('../pages/amz-product.vue'),
+          meta: {
+            requiresAuth: true,
+            permission: 'manage',
+          },
+        },
+        {
           path: '/site',
           component: () => import('../pages/amz-sites.vue'),
           meta: {
