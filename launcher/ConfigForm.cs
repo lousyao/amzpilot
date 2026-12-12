@@ -201,7 +201,7 @@ namespace AmzPilot
             // 后端端口
             Label lblBackend = new Label
             {
-                Text = "后端端口（API，默认 3001）",
+                Text = "后端端口（API，默认 3556）",
                 AutoSize = true,
                 ForeColor = labelGray,
                 Location = new Point(20, 140)
@@ -759,4 +759,5 @@ namespace AmzPilot
         }
     }
 }
+
 
