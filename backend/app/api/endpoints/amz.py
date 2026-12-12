@@ -24,12 +24,36 @@ from app.adapters.web.security.access import verify_token
 from app.api.response import ResponseAPIRouter
 from app.application.amz.enrich import queue_library_asin
 from app.application.amz.recommend import fetch_board
+from app.runtime.settings import get_runtime_setting
 from app.schemas.token import TokenPayload
 
 router = ResponseAPIRouter()
 
-_DB_PATH = Path(__file__).resolve().parents[3] / "data" / "amz_catalog.db"
-_USER_DB_PATH = Path(__file__).resolve().parents[3] / "config" / "user.db"
+
+def _config_dir() -> Path:
+    """配置/数据目录：以运行配置 CONFIG_PATH 为准。
+
+    发行版由启动器注入 ``CONFIG_DIR``（exe 同级 ``data\\``），开发时退到 ``backend\\config``。
+    绝不能按源码位置硬编码 ``parents[3] / "config"``：打包后的 ``runtime\\backend``
+    下面没有 ``user.db``，详情接口会一律 404「本地库中未找到 ASIN」。
+    """
+    try:
+        configured = get_runtime_setting("CONFIG_PATH")
+        if configured:
+            return Path(str(configured))
+    except Exception:  # noqa: BLE001 - 启动早期读不到配置时退回源码目录
+        pass
+    return Path(__file__).resolve().parents[3] / "config"
+
+
+# V1 采集快照（可选，存在才读）与 MP 主库，都在配置目录下；按调用时解析，
+# 避免模块导入早于配置加载时把路径算错。
+def _catalog_db_path() -> Path:
+    return _config_dir() / "amz_catalog.db"
+
+
+def _user_db_path() -> Path:
+    return _config_dir() / "user.db"
 
 # 商品图代理缓存：榜单页一次要拉十几张，缓存后翻页/切来源不再回源
 _IMAGE_CACHE: "OrderedDict[str, tuple[bytes, str]]" = OrderedDict()
@@ -73,7 +97,7 @@ _PRODUCT_FIELDS = """
 
 def _connect() -> sqlite3.Connection:
     """以只读方式打开采集快照，避免开发服务写坏 V1 数据。"""
-    conn = sqlite3.connect(f"file:{_DB_PATH.as_posix()}?mode=ro", uri=True)
+    conn = sqlite3.connect(f"file:{_catalog_db_path().as_posix()}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -101,9 +125,10 @@ def _row_to_product(row: sqlite3.Row) -> dict[str, Any]:
 
 def _connect_user() -> Optional[sqlite3.Connection]:
     """只读打开 MP 主库；文件不存在时返回 None。"""
-    if not _USER_DB_PATH.exists():
+    path = _user_db_path()
+    if not path.exists():
         return None
-    conn = sqlite3.connect(f"file:{_USER_DB_PATH.as_posix()}?mode=ro", uri=True)
+    conn = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -134,7 +159,7 @@ def _catalog_category_path(conn: sqlite3.Connection, node_id: str) -> list[str]:
 
 def _detail_from_catalog(asin: str) -> Optional[dict[str, Any]]:
     """从 V1 采集快照读取完整商品详情（推荐/探索页的数据源）。"""
-    if not _DB_PATH.exists():
+    if not _catalog_db_path().exists():
         return None
     with _connect() as conn:
         row = conn.execute("SELECT * FROM products WHERE asin = ? LIMIT 1", (asin,)).fetchone()
@@ -459,7 +484,7 @@ def _trend(asin: str, limit: int, range_days: int = 0) -> dict[str, Any]:
     """
     rows: list[dict[str, Any]] = []
     since = (datetime.now() - timedelta(days=range_days)).isoformat(sep=" ") if range_days else None
-    if _DB_PATH.exists():
+    if _catalog_db_path().exists():
         with _connect() as conn:
             extra = _price_column_sql(conn, "snapshots")
             sql = f"""
