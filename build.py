@@ -162,6 +162,13 @@ def build_backend_package() -> Path:
     (tmp / "VERSION").write_text(version, encoding="utf-8")
     (tmp / "DEPS_VERSION").write_text(deps, encoding="utf-8")
 
+    # 自检：mypyc 产物 *.pyd 在源码里没有同名 .py，漏掉后端就 ModuleNotFoundError。
+    pyd_count = sum(1 for _ in tmp.rglob("*.pyd"))
+    if pyd_count == 0:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise SystemExit("拒绝出包：没有收集到任何 *.pyd（app\\application\\site\\sites.*.pyd 等编译扩展）")
+    print(f"自检：{pyd_count} 个 .pyd，共 {copied} 个源文件")
+
     if OUT_BACKEND.exists():
         OUT_BACKEND.unlink()
     print(f"打包 {copied} 个文件 -> {OUT_BACKEND.name} …")

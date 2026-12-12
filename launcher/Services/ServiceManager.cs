@@ -229,7 +229,7 @@ namespace AmzPilot.Services
             int pythonPid = 0;
             StartProcess(pythonExe, "\"" + entryFile + "\"", AppConfig.CurrentBackendDir,
                 AppConfig.BuildEnvPath(), AppSettings.Current.BackendPort, true,
-                pid => { pythonPid = pid; RecordBackendPid(pid); });
+                pid => { pythonPid = pid; RecordBackendPid(pid); }, true);
 
             log.Info("Python 后端已启动: " + Path.GetFileName(entryFile) + " (PID " + pythonPid + ")，端口 " + AppSettings.Current.BackendPort);
             log.Info("浏览器内核由后端 MP 浏览器栈按需下载与拉起（缓存 " + AppConfig.BROWSER_DIR + "）");
@@ -243,7 +243,18 @@ namespace AmzPilot.Services
             }
             if (pythonPid > 0 && !alive)
             {
-                log.Error("Python 后端启动后立即退出（PID " + pythonPid + "），请检查 runtime\\backend 是否完整或点「检查更新」重新拉取");
+                log.Error("Python 后端启动后立即退出（PID " + pythonPid + "）");
+                // 把后端自己的报错贴出来：新机器上缺依赖 / 缺运行库都在这里现形
+                string[] tail = TailBackendLog(15);
+                if (tail.Length == 0)
+                {
+                    log.Error(@"后端没有输出日志，请检查 runtime\backend 是否完整，或点「检查更新」重新拉取");
+                }
+                else
+                {
+                    log.Error(@"后端最后的输出（完整日志：logs\backend.log）：");
+                    foreach (string line in tail) log.Error("  " + line);
+                }
                 log.Error("站点端口 " + AppSettings.Current.NginxPort + " 会因 upstream 不可用返回 502");
                 return;
             }
@@ -431,7 +442,7 @@ namespace AmzPilot.Services
         /// 同时注入 CLOAKBROWSER_CACHE_DIR，让后端 MP 浏览器栈把内核下载到程序数据目录。
         /// </summary>
         public static void StartProcess(string fileName, string arguments, string workingDir, string envPath,
-            int? port = null, bool injectProxy = false, Action<int> onStarted = null)
+            int? port = null, bool injectProxy = false, Action<int> onStarted = null, bool captureOutput = false)
         {
             ProcessStartInfo psi = new ProcessStartInfo
             {
@@ -441,6 +452,15 @@ namespace AmzPilot.Services
                 UseShellExecute = false,
                 CreateNoWindow = true
             };
+            if (captureOutput)
+            {
+                // 新机器上后端常常"起来了又秒退"，没有控制台就什么都看不到。
+                // 把 stdout/stderr 收下来落盘 logs\backend.log，缺模块之类一眼可见。
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                psi.StandardOutputEncoding = Encoding.UTF8;
+                psi.StandardErrorEncoding = Encoding.UTF8;
+            }
             psi.EnvironmentVariables["PATH"] = envPath;
             if (port.HasValue)
             {
@@ -449,6 +469,8 @@ namespace AmzPilot.Services
                 psi.EnvironmentVariables["NGINX_PORT"] = AppSettings.Current.NginxPort.ToString();
                 psi.EnvironmentVariables["PYTHONUTF8"] = "1";
                 psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
+                // 重定向后 Python 默认块缓冲，不关会丢掉崩溃前最后的 traceback
+                psi.EnvironmentVariables["PYTHONUNBUFFERED"] = "1";
             }
             // 后端按 CONFIG_DIR 找配置与数据库（与旧外壳、MP 体系一致），
             // 固定放 exe 同级 data\，升级后端包不会清掉用户数据。
@@ -461,10 +483,74 @@ namespace AmzPilot.Services
             psi.EnvironmentVariables["CLOAKBROWSER_CACHE_DIR"] = AppConfig.BROWSER_DIR;
             if (injectProxy) InjectProxyEnvironment(psi);
 
-            using (Process p = Process.Start(psi))
+            Process p = Process.Start(psi);
+            if (p == null) return;
+            if (onStarted != null) onStarted(p.Id);
+            if (captureOutput)
             {
-                if (p != null && onStarted != null) onStarted(p.Id);
+                string file = Path.Combine(AppConfig.LOGS_DIR, "backend.log");
+                PumpStream(p.StandardOutput, file);
+                PumpStream(p.StandardError, file);
             }
+        }
+
+        /// <summary>后台线程逐行抽取子进程输出写入日志文件（面板常驻期间一直有效）。</summary>
+        private static void PumpStream(StreamReader reader, string file)
+        {
+            Thread t = new Thread(() =>
+            {
+                try
+                {
+                    string line;
+                    while ((line = reader.ReadLine()) != null)
+                    {
+                        AppendBackendLog(file, line);
+                    }
+                }
+                catch { }
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        private static readonly object BackendLogLock = new object();
+
+        private static void AppendBackendLog(string file, string line)
+        {
+            try
+            {
+                lock (BackendLogLock)
+                {
+                    Directory.CreateDirectory(AppConfig.LOGS_DIR);
+                    FileInfo fi = new FileInfo(file);
+                    if (fi.Exists && fi.Length > 5 * 1024 * 1024)
+                    {
+                        string old = file + ".1";
+                        try { if (File.Exists(old)) File.Delete(old); } catch { }
+                        try { File.Move(file, old); } catch { }
+                    }
+                    File.AppendAllText(file,
+                        "[" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "] " + line + Environment.NewLine,
+                        Encoding.UTF8);
+                }
+            }
+            catch { }
+        }
+
+        /// <summary>读取后端日志末尾若干行（启动失败时贴进面板日志）。</summary>
+        private static string[] TailBackendLog(int lines)
+        {
+            try
+            {
+                string file = Path.Combine(AppConfig.LOGS_DIR, "backend.log");
+                if (!File.Exists(file)) return new string[0];
+                string[] all = File.ReadAllLines(file, Encoding.UTF8);
+                int start = Math.Max(0, all.Length - lines);
+                string[] tail = new string[all.Length - start];
+                Array.Copy(all, start, tail, 0, tail.Length);
+                return tail;
+            }
+            catch { return new string[0]; }
         }
 
         private static void InjectProxyEnvironment(ProcessStartInfo psi)

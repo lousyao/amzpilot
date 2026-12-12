@@ -313,7 +313,17 @@ namespace AmzPilot.Services
                 log.Info("未找到后端程序包，开始下载...");
             }
             string archive = Path.Combine(AppConfig.TMP_DIR, AppConfig.BackendAsset);
-            if (!DownloadFile(ResolveAssetUrl(AppConfig.BackendAsset, log), archive, log, false))
+            // 按 exe 自带版本走 tag 直链：releases/latest 有 CDN 缓存，实测会回旧包，
+            // 旧包没有 app\application\site\sites.*.pyd，装上去后端必然 ModuleNotFoundError。
+            string tag = "v" + AppConfig.APP_VERSION.TrimStart('v', 'V');
+            string tagUrl = "https://github.com/" + AppConfig.RepoSlug + "/releases/download/" + tag + "/" + AppConfig.BackendAsset;
+            bool downloaded = HttpDownloadToFile(tagUrl, archive, log, false, 600);
+            if (!downloaded)
+            {
+                log.Warn("按 tag 直链下载失败（" + tag + "），改为解析 Release 资产地址重试");
+                downloaded = DownloadFile(ResolveAssetUrl(AppConfig.BackendAsset, log), archive, log, false);
+            }
+            if (!downloaded)
             {
                 log.Error("后端程序包下载失败（可检查代理 / 网络后重试）");
                 return;
@@ -329,6 +339,22 @@ namespace AmzPilot.Services
                     log.Error("后端程序包不完整（缺少入口文件或 app 包）");
                     return;
                 }
+                // 版本必须与 exe 自带版本一致：不一致说明拿到的是缓存旧包
+                string have = ReadVersionFile(Path.Combine(staging, AppConfig.VersionFileName));
+                if (!string.IsNullOrEmpty(have)
+                    && !string.Equals(have.TrimStart('v', 'V'), AppConfig.APP_VERSION.TrimStart('v', 'V'), StringComparison.OrdinalIgnoreCase))
+                {
+                    log.Error("后端包版本不一致（下载到 " + have + "，目标是 " + tag + "），已丢弃，请稍后重试");
+                    return;
+                }
+                // 编译扩展（mypyc 产物）必须存在，否则后端起不来还会误报"无法运行 python"
+                string[] pyds = Directory.GetFiles(Path.Combine(staging, "app"), "*.pyd", SearchOption.AllDirectories);
+                if (pyds.Length == 0)
+                {
+                    log.Error(@"后端包缺少编译扩展（app\**\*.pyd），装上后必然 ModuleNotFoundError，已丢弃");
+                    return;
+                }
+                log.Info("后端包校验通过（" + pyds.Length + " 个编译扩展）");
                 string backup = AppConfig.BACKEND_DIR + ".bak";
                 try { if (Directory.Exists(backup)) Directory.Delete(backup, true); } catch { }
                 if (Directory.Exists(AppConfig.BACKEND_DIR)) Directory.Move(AppConfig.BACKEND_DIR, backup);
@@ -551,16 +577,35 @@ namespace AmzPilot.Services
 
         // ==================== 便携版下载安装 ====================
 
+        /// <summary>nginx 运行必需的目录（日志与临时目录缺失时 nginx 直接启动失败）。</summary>
+        private static void EnsureNginxDirs()
+        {
+            try
+            {
+                Directory.CreateDirectory(AppConfig.NGINX_DIR);
+                Directory.CreateDirectory(AppConfig.NGINX_CONFIG_DIR);
+                Directory.CreateDirectory(Path.Combine(AppConfig.NGINX_DIR, "logs"));
+                Directory.CreateDirectory(Path.Combine(AppConfig.NGINX_DIR, "temp"));
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine("创建 nginx 目录失败: " + ex.Message);
+            }
+        }
+
         private static void EnsureNginx(Action<string> log)
         {
             if (File.Exists(Path.Combine(AppConfig.NGINX_DIR, "nginx.exe")))
             {
-                return; // 已安装
+                EnsureNginxDirs();
+                return; // 已安装（exe 内置释放或此前装过）
             }
             log.Info("未找到Nginx，开始下载...");
             string archive = Path.Combine(AppConfig.TMP_DIR, "nginx-" + NginxVersion + ".zip");
-            if (!DownloadFile(NginxDownloadUrl, archive, log, false))
+            // 超时压到 2 分钟：nginx.org 在国内经常卡死，不能让首次启动一直挂着
+            if (!HttpDownloadToFile(NginxDownloadUrl, archive, log, false, 120))
             {
+                log.Error(@"Nginx 下载失败；面板已内置 nginx.exe，若仍缺可检查 exe 是否完整");
                 return;
             }
             string extractDir = Path.Combine(AppConfig.TMP_DIR, "nginx-extract-" + Guid.NewGuid().ToString("N"));

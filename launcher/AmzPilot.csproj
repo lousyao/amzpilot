@@ -35,6 +35,8 @@
     <!-- 面板内置的 nginx 配置模板，首次运行释放到 config\，启动时再同步到 runtime\nginx\conf -->
     <EmbeddedResource Include="assets\nginx.conf" LogicalName="AmzPilot.assets.nginx.conf" />
     <EmbeddedResource Include="assets\common.conf" LogicalName="AmzPilot.assets.common.conf" />
+    <!-- nginx.exe 直接内置：新机器上 nginx.org 直连下载极慢，不能把首次启动绑在它身上 -->
+    <EmbeddedResource Include="assets\nginx.exe" LogicalName="AmzPilot.assets.nginx.exe" />
   </ItemGroup>
 
   <ItemGroup>

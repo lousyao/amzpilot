@@ -252,6 +252,16 @@ namespace AmzPilot.Services
                     try { Directory.Delete(staging, true); } catch { }
                     return false;
                 }
+                // 编译扩展（mypyc 的 *.pyd）缺失时后端必然 ModuleNotFoundError，不能装
+                string[] pyds = Directory.Exists(Path.Combine(staging, "app"))
+                    ? Directory.GetFiles(Path.Combine(staging, "app"), "*.pyd", SearchOption.AllDirectories)
+                    : new string[0];
+                if (pyds.Length == 0)
+                {
+                    log.Error(@"后端包缺少编译扩展（app\**\*.pyd），保留本地版本");
+                    try { Directory.Delete(staging, true); } catch { }
+                    return false;
+                }
                 // 版本校验：包内 VERSION 必须等于目标 tag，否则丢弃（防止缓存旧包）
                 string want = tag.TrimStart('v', 'V');
                 string have = null;
