@@ -839,7 +839,13 @@ namespace AmzPilot
                 }
                 if (!IsDisposed)
                 {
-                    BeginInvoke(new Action(() => SetBusy(false)));
+                    BeginInvoke(new Action(() =>
+                    {
+                        SetBusy(false);
+                        // 任务结束后立刻刷新一次状态：按钮可用性依赖 lastRunning，
+                        // 等下一个 5 秒定时器会让「启动服务」在这段时间仍然可按。
+                        RefreshStatus();
+                    }));
                 }
             });
         }
@@ -847,11 +853,20 @@ namespace AmzPilot
         /// 切换忙碌状态：禁用/启用服务控制按钮与托盘菜单项。
         private void SetBusy(bool busy)
         {
-            btnStart.Enabled = !busy;
-            btnStop.Enabled = !busy;
-            btnRestart.Enabled = !busy;
-            btnConfig.Enabled = !busy;
-            if (miRestart != null) miRestart.Enabled = !busy;
+            serviceBusy = busy;
+            ApplyButtonStates();
+        }
+
+        /// 按「是否忙碌 + 服务是否运行」统一刷新按钮可用性。
+        /// 只看忙碌状态会让服务已经启动后「启动服务」仍然可按，重复拉起 nginx/python。
+        private void ApplyButtonStates()
+        {
+            bool running = lastRunning == true;
+            btnStart.Enabled = !serviceBusy && !running;
+            btnStop.Enabled = !serviceBusy && running;
+            btnRestart.Enabled = !serviceBusy && running;
+            btnConfig.Enabled = !serviceBusy;
+            if (miRestart != null) miRestart.Enabled = !serviceBusy && running;
         }
 
         /// 后台执行"检查更新"（配置对话框触发）：git 检查当前运行版本是否有官方新标签。
@@ -1085,6 +1100,7 @@ namespace AmzPilot
         }
 
         private bool statusQuerying; // 状态查询进行中（防止定时器重叠触发并发查询）
+        private bool serviceBusy;    // 后台任务（启动/停止/重启/升级）进行中
         private bool? lastRunning;  // 上一次后端运行状态（变化时写一行日志，便于事后排查）
 
         /// 刷新服务状态面板。状态查询通过 PowerShell 子进程完成（约 0.5 秒），
@@ -1119,9 +1135,13 @@ namespace AmzPilot
                         // 后端晚几秒才起来，只看 Nginx 会把状态钉死在第一次的快照上，
                         // 日志永远停在「Python 已停止」，与界面显示不一致。
                         bool allOk = nginxOk && pythonOk;
-                        if (lastRunning != allOk)
+                        // 先把新状态落到 lastRunning，再按它刷新按钮；
+                        // 顺序反了会拿上一次的状态算按钮，刚启动完「启动服务」仍然是可点的。
+                        bool changed = lastRunning != allOk;
+                        lastRunning = allOk;
+                        ApplyButtonStates();
+                        if (changed)
                         {
-                            lastRunning = allOk;
                             Log("服务状态：Nginx " + (nginxOk ? "运行中" : "已停止") + " / Python " + (pythonOk ? "运行中" : "已停止") +
                                 "（v" + AppConfig.APP_VERSION + "，站点端口 " + AppSettings.Current.NginxPort +
                                 "，后端端口 " + AppSettings.Current.BackendPort + "）");

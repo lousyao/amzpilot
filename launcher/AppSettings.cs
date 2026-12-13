@@ -16,7 +16,9 @@ namespace AmzPilot
         private static readonly Encoding Utf8NoBom = new UTF8Encoding(false);
 
         // 默认值
-        public const int DefaultShutdownTimeoutSec = 30;
+        // 后端 lifespan 关闭（采集线程、浏览器回收、事件屏障）实测要约 30 秒，
+        // 阈值取 30 会卡在边界上，每次都被判成「未优雅退出」再走强杀。
+        public const int DefaultShutdownTimeoutSec = 60;
         public const int DefaultNginxPort = 3555;   // 站点端口（nginx 前端入口）
         public const int DefaultBackendPort = 3556;  // 后端 API 端口（与开发环境 start-local.ps1 一致）
         // 服务状态监控间隔（秒）：面板定时刷新 nginx / python 存活状态，默认 5 秒

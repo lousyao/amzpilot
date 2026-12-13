@@ -874,6 +874,7 @@ export default {
     pending: 'Pending Review',
     workflow: 'Workflow',
     calendar: 'Calendar',
+    costManager: 'Cost Manager',
     downloadManager: 'Download Manager',
     mediaOrganize: 'Media Organize',
     fileManager: 'File Manager',

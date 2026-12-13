@@ -420,3 +420,65 @@ class AmzProductRevision(Base):
     changes_json: Mapped[str] = mapped_column(Text, default="[]")
 
     __table_args__ = (Index("ix_amz_revision_site_asin_time", "site_id", "asin", "captured_at"),)
+
+
+class AmzCostSetting(Base):
+    """成本管理全局配置：按站点存键值（海运费、汇率模式等）。"""
+
+    __tablename__ = "amz_cost_settings"
+
+    id = get_id_column()
+    site_id: Mapped[int] = mapped_column(Integer, index=True, default=1)
+    key: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    value: Mapped[str] = mapped_column(Text, default="")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.now, onupdate=datetime.now
+    )
+
+    __table_args__ = (UniqueConstraint("site_id", "key", name="uq_amz_cost_setting"),)
+
+
+class AmzFxRate(Base):
+    """汇率缓存：一个币种一行，保留中国银行牌价原始字段。"""
+
+    __tablename__ = "amz_fx_rates"
+
+    id = get_id_column()
+    code: Mapped[str] = mapped_column(String(8), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(32), default="")
+    rate_to_cny: Mapped[Optional[float]] = mapped_column(Float)
+    cash_buy: Mapped[Optional[float]] = mapped_column(Float)
+    cash_sell: Mapped[Optional[float]] = mapped_column(Float)
+    spot_buy: Mapped[Optional[float]] = mapped_column(Float)
+    spot_sell: Mapped[Optional[float]] = mapped_column(Float)
+    source: Mapped[str] = mapped_column(String(16), default="boc")
+    published_at: Mapped[str] = mapped_column(String(32), default="")
+    fetched_at: Mapped[Optional[datetime]] = mapped_column(DateTime, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+
+    __table_args__ = (UniqueConstraint("code", name="uq_amz_fx_code"),)
+
+
+class AmzCostExport(Base):
+    """产品开发成本计算表：生成任务与 7 天下载历史。"""
+
+    __tablename__ = "amz_cost_exports"
+
+    id = get_id_column()
+    site_id: Mapped[int] = mapped_column(Integer, index=True, default=1)
+    file_name: Mapped[str] = mapped_column(String(255), default="")
+    file_path: Mapped[str] = mapped_column(Text, default="")
+    file_size: Mapped[int] = mapped_column(Integer, default=0)
+    asin_count: Mapped[int] = mapped_column(Integer, default=0)
+    asins_json: Mapped[str] = mapped_column(Text, default="[]")
+    params_json: Mapped[str] = mapped_column(Text, default="{}")
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, index=True)
+    finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
+    expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime, index=True)
+
+    __table_args__ = (
+        Index("ix_amz_cost_export_status_time", "status", "created_at", "id"),
+        Index("ix_amz_cost_export_expires", "expires_at", "id"),
+    )

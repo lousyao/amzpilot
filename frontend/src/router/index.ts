@@ -245,6 +245,16 @@ const router = createRouter({
           },
         },
         {
+          path: '/devcost',
+          component: () => import('../pages/amz-devcost.vue'),
+          meta: {
+            keepAlive: true,
+            requiresAuth: true,
+            permission: 'manage',
+            feature: PERMISSION_FEATURE.MANAGE_DOWNLOADING,
+          },
+        },
+        {
           path: '/downloading',
           component: () => import('../pages/reorganize/downloading.vue'),
           meta: {

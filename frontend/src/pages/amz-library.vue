@@ -14,6 +14,7 @@ import {
   type AmzLibraryKind,
 } from '@/api/amz'
 import { useAmzSiteStore } from '@/stores'
+import AmzDevCostDialog from '@/components/dialog/AmzDevCostDialog.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -81,9 +82,33 @@ const scanning = ref(false)
 const actingAsin = ref<string | null>(null)
 const loadError = ref('')
 const isActive = ref(false)
+const selected = ref<string[]>([])
+const costDialog = ref(false)
 let lastLoadKey = ''
 let lastLoadAt = 0
 let pollTimer: ReturnType<typeof setInterval> | null = null
+
+const allSelected = computed(
+  () => items.value.length > 0 && items.value.every(item => selected.value.includes(item.asin)),
+)
+
+function toggleSelect(asin: string) {
+  selected.value = selected.value.includes(asin)
+    ? selected.value.filter(item => item !== asin)
+    : [...selected.value, asin]
+}
+
+function toggleAll() {
+  selected.value = allSelected.value ? [] : items.value.map(item => item.asin)
+}
+
+function openCostDialog() {
+  if (!selected.value.length) {
+    toast.warning('先勾选要下载的 ASIN')
+    return
+  }
+  costDialog.value = true
+}
 
 function detailLabel(status: AmzLibraryItem['detail_status']) {
   if (status === 'ready') return '详情已采集'
@@ -280,6 +305,8 @@ onUnmounted(stopPolling)
 watch(kind, () => {
   if (!isActive.value) return
   stopPolling()
+  selected.value = []
+  costDialog.value = false
   page.value = 1
   void load(true)
 })
@@ -312,6 +339,24 @@ watch(
           <VBtn variant="text" :loading="scanning" @click="runSelectionScan(true)">试跑</VBtn>
           <VBtn color="primary" prepend-icon="mdi-play-circle-outline" :loading="scanning" @click="runSelectionScan()">
             跑选品规则
+          </VBtn>
+        </template>
+        <template v-if="kind === 'watchlist'">
+          <VBtn
+            variant="text"
+            prepend-icon="mdi-checkbox-multiple-marked-outline"
+            :disabled="!items.length"
+            @click="toggleAll"
+          >
+            {{ allSelected ? '取消全选' : '全选' }}
+          </VBtn>
+          <VBtn
+            color="success"
+            prepend-icon="mdi-download"
+            :disabled="!selected.length"
+            @click="openCostDialog"
+          >
+            下载 ASIN<template v-if="selected.length">（{{ selected.length }}）</template>
           </VBtn>
         </template>
         <VBtn v-if="config.canAdd" color="primary" prepend-icon="mdi-plus" @click="addDialog = true">
@@ -354,6 +399,16 @@ watch(
       <div v-else class="amz-library-grid">
         <VCard v-for="item in items" :key="item.id" class="amz-library-card" hover>
           <div class="amz-library-card__media" @click="openProduct(item)">
+            <VCheckboxBtn
+              v-if="kind === 'watchlist'"
+              :model-value="selected.includes(item.asin)"
+              class="amz-library-card__check"
+              color="primary"
+              density="comfortable"
+              hide-details
+              @update:model-value="toggleSelect(item.asin)"
+              @click.stop
+            />
             <VImg v-if="item.image_url" :src="imageSrc(item.image_url)" contain>
               <template #error>
                 <VIcon icon="mdi-package-variant-closed" size="38" />
@@ -446,6 +501,13 @@ watch(
         </VCardActions>
       </VCard>
     </VDialog>
+
+    <AmzDevCostDialog
+      v-if="kind === 'watchlist'"
+      v-model="costDialog"
+      :asins="selected"
+      :site-id="siteStore.siteId || undefined"
+    />
   </div>
 </template>
 
@@ -541,6 +603,15 @@ watch(
   inset-block-start: 8px;
   inset-inline-end: 8px;
   font-size: 10px;
+}
+
+.amz-library-card__check {
+  position: absolute;
+  inset-block-start: 2px;
+  inset-inline-start: 4px;
+  z-index: 2;
+  background: rgb(var(--v-theme-surface));
+  border-radius: 50%;
 }
 
 .amz-library-card__body {

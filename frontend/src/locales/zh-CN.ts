@@ -847,6 +847,7 @@ export default {
     pending: '待确认',
     workflow: '工作流',
     calendar: '日历',
+    costManager: '成本管理',
     downloadManager: '下载管理',
     mediaOrganize: '媒体整理',
     fileManager: '文件管理',

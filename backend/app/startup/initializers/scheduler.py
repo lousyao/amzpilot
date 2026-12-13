@@ -20,6 +20,7 @@ from app.chain.subscribe.facade import SubscribeChain
 from app.chain.transfer.facade import TransferChain
 from app.chain.workflow import WorkflowChain
 from app.application.amz.collector import collect_due_sites
+from app.application.amz.devcost import refresh_fx_job
 from app.application.amz.enrich import process_detail_queue, refresh_library_details
 from app.application.amz.supplier import run_cost_match
 from app.runtime.execution import run_in_threadpool_to_completion
@@ -98,6 +99,7 @@ def configure_scheduler_services() -> None:
             amz_detail_enrich=process_detail_queue,
             amz_library_refresh=refresh_library_details,
             amz_cost_match=run_cost_match,
+            amz_fx_refresh=refresh_fx_job,
         )
     )
 

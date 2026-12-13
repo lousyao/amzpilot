@@ -30,6 +30,46 @@ namespace AmzPilot.Services
 
         private const int GracefulExitRetryMs = 5000;
 
+        /// <summary>
+        /// 等所有候选后端进程退出。amzpilot_backend.py 可能带一个子进程（uvicorn 托管），
+        /// 只等 PID 最小的那个会漏掉子进程，主进程退出后仍被判成「未退出」而强杀。
+        /// </summary>
+        private static bool WaitAllExited(List<int> pids, int timeoutMs)
+        {
+            System.Diagnostics.Stopwatch watch = System.Diagnostics.Stopwatch.StartNew();
+            while (watch.ElapsedMilliseconds < timeoutMs)
+            {
+                bool alive = false;
+                foreach (int pid in pids)
+                {
+                    if (IsPythonProcessAlive(pid)) { alive = true; break; }
+                }
+                if (!alive) return true;
+                Thread.Sleep(250);
+            }
+            return false;
+        }
+
+        /// <summary>强制结束全部候选后端进程，避免留下孤儿进程让下次停止又变成多进程。</summary>
+        private static void KillAll(List<int> pids)
+        {
+            foreach (int pid in pids)
+            {
+                try
+                {
+                    using (Process q = Process.GetProcessById(pid))
+                    {
+                        q.Kill();
+                        q.WaitForExit(3000);
+                    }
+                }
+                catch (Exception)
+                {
+                    // 已退出或权限不足：下一个候选继续
+                }
+            }
+        }
+
         private static int launchedBackendPid;
         private static readonly object BackendPidLock = new object();
 
@@ -303,7 +343,7 @@ namespace AmzPilot.Services
                 string shutdownError = RequestShutdownStatus();
                 if (shutdownError == null)
                 {
-                    graceful = p.WaitForExit(GracefulExitTimeoutMs);
+                    graceful = WaitAllExited(pids, GracefulExitTimeoutMs);
                     if (graceful) log.Info("停止后端: 关闭接口已响应，进程退出完成");
                     else log.Warn("停止后端: 关闭接口已响应，但 " + GracefulExitTimeoutMs / 1000 + " 秒内未退出，转 Ctrl+Break");
                 }
@@ -321,12 +361,12 @@ namespace AmzPilot.Services
                         SetConsoleCtrlHandler(ConsoleCtrlHandlerProc, true);
 
                         GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, 0);
-                        graceful = p.WaitForExit(GracefulExitTimeoutMs);
+                        graceful = WaitAllExited(pids, GracefulExitTimeoutMs);
 
                         if (!graceful)
                         {
                             GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, 0);
-                            graceful = p.WaitForExit(GracefulExitRetryMs);
+                            graceful = WaitAllExited(pids, GracefulExitRetryMs);
                         }
 
                         FreeConsole();
@@ -344,8 +384,7 @@ namespace AmzPilot.Services
                 if (!graceful)
                 {
                     log.Warn("优雅退出超时，强制结束后端");
-                    p.Kill();
-                    p.WaitForExit(3000);
+                    KillAll(pids);
                 }
             }
             catch (Exception ex)

@@ -62,3 +62,4 @@ class SchedulerServices:
     amz_detail_enrich: JobCallable | None = None
     amz_library_refresh: JobCallable | None = None
     amz_cost_match: JobCallable | None = None
+    amz_fx_refresh: JobCallable | None = None

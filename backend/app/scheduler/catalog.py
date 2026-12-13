@@ -305,6 +305,19 @@ class SchedulerCatalogOwner(_SchedulerOwnerBase):
                     if services.amz_cost_match
                     else []
                 ),
+                *(
+                    [
+                        JobSpec(
+                            "amz_fx_refresh",
+                            "中行汇率刷新",
+                            services.amz_fx_refresh,
+                            "amz",
+                            timeout_seconds=0,
+                        )
+                    ]
+                    if services.amz_fx_refresh
+                    else []
+                ),
                 JobSpec("scheduler_job", "公共定时服务", services.run_modules, "module"),
                 *_wallpaper_job_specs(services, config.wallpaper),
                 JobSpec("sitedata_refresh", "站点数据刷新", services.refresh_site_data, "site"),
@@ -449,6 +462,18 @@ class SchedulerCatalogOwner(_SchedulerOwnerBase):
                 hours=24,
                 next_run_time=datetime.now(pytz.timezone(config.timezone)) + timedelta(hours=1),
                 kwargs={"job_id": "amz_library_refresh"},
+            )
+
+        # 中行牌价每 12 小时刷一次，成本表生成前也能手动刷新。
+        if "amz_fx_refresh" in self._jobs:
+            self._scheduler.add_job(
+                self.start,
+                "interval",
+                id="amz_fx_refresh",
+                name="中行汇率刷新",
+                hours=12,
+                next_run_time=datetime.now(pytz.timezone(config.timezone)) + timedelta(minutes=2),
+                kwargs={"job_id": "amz_fx_refresh"},
             )
 
         self._scheduler.add_job(

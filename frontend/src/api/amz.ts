@@ -794,3 +794,104 @@ export function batchAmzCost(limit = 5, siteId?: number) {
     site_id: siteId,
   })
 }
+
+/** ===== 产品开发成本计算（模板导出） ===== */
+
+export interface DevCostSettings {
+  site_id: number
+  shipping_rate: number
+  shipping_overrides: Record<string, number>
+  fx_mode: 'auto' | 'manual'
+  fx_manual: Record<string, number>
+}
+
+export interface DevCostFxItem {
+  code: string
+  name: string
+  rate_to_cny: number | null
+  published_at: string
+  fetched_at: string | null
+  source: string
+}
+
+export interface DevCostExport {
+  id: number
+  site_id: number
+  file_name: string
+  file_size: number
+  asin_count: number
+  status: 'pending' | 'running' | 'ready' | 'failed' | 'expired'
+  error: string
+  created_at: string | null
+  finished_at: string | null
+  expires_at: string | null
+  remain_days: number
+  can_download: boolean
+}
+
+export interface DevCostSettingsResponse {
+  site: { id: number; name: string; marketplace: string; currency: string }
+  settings: DevCostSettings
+  fx: DevCostFxItem[]
+  recent: DevCostExport[]
+}
+
+export interface DevCostExportRow {
+  asin: string
+  purchase_price?: number | null
+  price?: number | null
+  length?: number | null
+  width?: number | null
+  height?: number | null
+  weight?: number | null
+  coupon_type?: string
+  coupon_value?: number | null
+  backend_fba?: number | null
+  note?: string
+}
+
+export function getDevCostSettings(siteId?: number) {
+  const query = siteId ? `?site_id=${siteId}` : ''
+  return api.get<DevCostSettingsResponse>(`/amz/devcost/settings${query}`)
+}
+
+export function saveDevCostSettings(
+  payload: Partial<Omit<DevCostSettings, 'site_id'>>,
+  siteId?: number,
+) {
+  const query = siteId ? `?site_id=${siteId}` : ''
+  return api.put<{ settings: DevCostSettings }>(`/amz/devcost/settings${query}`, payload)
+}
+
+export function refreshDevCostFx() {
+  return api.post<{ refresh: Record<string, unknown>; fx: DevCostFxItem[] }>(
+    '/amz/devcost/fx/refresh',
+    {},
+    { timeout: 60000 },
+  )
+}
+
+export function createDevCostExport(payload: {
+  asins: string[]
+  rows?: DevCostExportRow[]
+  site_id?: number
+}) {
+  return api.post<DevCostExport>('/amz/devcost/exports', payload)
+}
+
+export function listDevCostExports(siteId?: number) {
+  const query = siteId ? `?site_id=${siteId}` : ''
+  return api.get<{ items: DevCostExport[] }>(`/amz/devcost/exports${query}`)
+}
+
+export function getDevCostExport(id: number) {
+  return api.get<DevCostExport>(`/amz/devcost/exports/${id}`)
+}
+
+export function deleteDevCostExport(id: number) {
+  return api.delete<{ deleted: number }>(`/amz/devcost/exports/${id}`)
+}
+
+export function downloadDevCostExport(id: number) {
+  return api.get<Blob, Blob>(`/amz/devcost/exports/${id}/download`, { responseType: 'blob' })
+}

@@ -156,6 +156,16 @@ export function getNavMenus(t: Composer['t']): NavMenu[] {
       feature: PERMISSION_FEATURE.SUBSCRIBE_CALENDAR,
     },
     {
+      title: t('navItems.costManager'),
+      icon: 'mdi-calculator-variant-outline',
+      iconColor: 'success',
+      to: '/devcost',
+      header: t('menu.organize'),
+      admin: true,
+      permission: 'manage',
+      feature: PERMISSION_FEATURE.MANAGE_DOWNLOADING,
+    },
+    {
       title: t('navItems.downloadManager'),
       icon: 'mdi-download-outline',
       iconColor: 'info',
