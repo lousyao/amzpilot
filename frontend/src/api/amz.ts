@@ -527,12 +527,19 @@ export function recheckAmzPending(siteId?: number) {
 export function getAmzHome(limit = 10, siteId?: number) {
   const params = new URLSearchParams({ limit: String(limit) })
   if (siteId) params.set('site_id', String(siteId))
-  return api.get<AmzHomeResponse>(`/amz/home?${params.toString()}`)
+  // 推荐页四个分区是首屏内容，不能被路由切换的导航取消掐掉
+  return api.get<AmzHomeResponse>(`/amz/home?${params.toString()}`, {
+    skipNavigationCancellation: true,
+  })
 }
 
 export function getAmzDiscoverSources(siteId?: number) {
   const suffix = siteId ? `?site_id=${siteId}` : ''
-  return api.get<AmzDiscoverSource[]>(`/amz/discover/sources${suffix}`)
+  // 探索页是长驻列表页：从推荐页切过来时导航取消会把类目请求掐掉，
+  // 结果就是骨架屏一直转 / 大类出来了但商品区空白。
+  return api.get<AmzDiscoverSource[]>(`/amz/discover/sources${suffix}`, {
+    skipNavigationCancellation: true,
+  })
 }
 
 export function getAmzDiscover(category: string, page = 1, count = 30, sort: AmzSort = 'reviews', siteId?: number) {
@@ -543,7 +550,9 @@ export function getAmzDiscover(category: string, page = 1, count = 30, sort: Amz
     sort,
   })
   if (siteId) params.set('site_id', String(siteId))
-  return api.get<AmzDiscoverResponse>(`/amz/discover?${params.toString()}`)
+  return api.get<AmzDiscoverResponse>(`/amz/discover?${params.toString()}`, {
+    skipNavigationCancellation: true,
+  })
 }
 
 export function getAmzProductDetail(asin: string, siteId?: number) {

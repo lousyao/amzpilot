@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useToast } from 'vue-toastification'
 import ProductCard from '@/components/amz/ProductCard.vue'
@@ -42,7 +42,7 @@ const sortOptions = [
   { title: '评分最高', value: 'rating' },
   { title: '价格从低到高', value: 'price_asc' },
   { title: '价格从高到低', value: 'price_desc' },
-  { title: '最新上架', value: 'newest' },
+  { title: '最新入库', value: 'newest' },
 ]
 
 registerHeaderTab({
@@ -127,6 +127,10 @@ watch(
   },
 )
 
+// 从推荐页切过来时，上一个页面的在途请求可能把类目请求挤掉，
+// 请求既不成功也不报错时骨架屏会一直转；3 秒兜底重试一次并选上第一个大类。
+let rescueTimer: number | undefined
+
 onMounted(() => {
   // loadSites 不能挡住首屏；类目本身不依赖站点列表就绪
   void siteStore.loadSites().catch(() => null)
@@ -134,6 +138,19 @@ onMounted(() => {
     await loadSources()
     if (active.value) await loadProducts(true)
   })()
+  rescueTimer = window.setTimeout(async () => {
+    if (!ready.value) {
+      await loadSources(true)
+      if (active.value) await loadProducts(true)
+    } else if (!active.value && sources.value.length) {
+      active.value = sources.value[0].name
+      await loadProducts(true)
+    }
+  }, 3000)
+})
+
+onBeforeUnmount(() => {
+  if (rescueTimer) window.clearTimeout(rescueTimer)
 })
 </script>
 

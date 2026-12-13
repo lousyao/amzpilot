@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sqlite3
+import threading
 import time
 from collections import OrderedDict
 from datetime import datetime, timedelta
@@ -70,6 +72,99 @@ _RELATED_CACHE: dict[tuple[str, int, int], tuple[float, dict[str, Any]]] = {}
 _NODE_ASINS_CACHE: dict[tuple[str, int], tuple[float, list[str]]] = {}
 _AMZ_VIEW_CACHE_TTL = 60.0
 _NODE_ASINS_TTL = 300.0
+
+# 结果落盘缓存：主库 900MB，进程重启后第一次读索引页要十几秒（冷 IO + 采集器长事务）。
+# 首屏结果写成一个几十 KB 的 JSON 文件，重启后直接命中，再由预热线程在后台刷新。
+# 不写数据库：采集器会长时间持写锁，实测建一张表要等 22 秒，缓存写入不能排在它后面。
+_VIEW_CACHE_TTL_HOME = 1800.0
+_VIEW_CACHE_TTL_SOURCES = 1800.0
+_VIEW_CACHE_TTL_DISCOVER = 600.0
+_VIEW_WARM_DELAY = 5.0
+_VIEW_CACHE_LOCK = threading.Lock()
+_VIEW_CACHE_MAX_ENTRIES = 64
+
+
+def _view_cache_file() -> Path:
+    return _user_db_path().parent / "amz_view_cache.json"
+
+
+def _view_cache_load() -> dict[str, Any]:
+    try:
+        with _view_cache_file().open("r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _view_cache_store(data: dict[str, Any]) -> None:
+    target = _view_cache_file()
+    temp = target.with_name(target.name + ".tmp")
+    try:
+        with temp.open("w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False)
+        os.replace(temp, target)
+    except OSError as exc:
+        logger.debug("amz-view-cache 落盘失败：%s", exc)
+
+
+def _cache_get(key: str, ttl: float) -> Optional[Any]:
+    """读首屏缓存；文件缺失、条目过期或损坏都当没命中。"""
+    with _VIEW_CACHE_LOCK:
+        entry = _view_cache_load().get(key)
+    if not isinstance(entry, dict):
+        return None
+    try:
+        if time.time() - float(entry.get("built_at") or 0) > ttl:
+            return None
+    except (TypeError, ValueError):
+        return None
+    payload = entry.get("payload")
+    return payload if payload is not None else None
+
+
+def _cache_put(key: str, payload: Any) -> None:
+    """把首屏结果写进缓存文件；超过上限按最旧淘汰。"""
+    with _VIEW_CACHE_LOCK:
+        data = _view_cache_load()
+        data[key] = {"payload": payload, "built_at": time.time()}
+        if len(data) > _VIEW_CACHE_MAX_ENTRIES:
+            ordered = sorted(data, key=lambda name: float(data[name].get("built_at") or 0))
+            for stale in ordered[: len(data) - _VIEW_CACHE_MAX_ENTRIES]:
+                data.pop(stale, None)
+        _view_cache_store(data)
+
+
+def warm_views() -> None:
+    """后台预热首屏，避免服务刚起来时第一次打开推荐/探索撞上冷读。
+
+    由启动初始化在线程里调用；任何异常都吞掉，不能影响服务起来。
+    """
+    time.sleep(_VIEW_WARM_DELAY)
+    conn = _connect_user()
+    if conn is None:
+        return
+    try:
+        site_ids = [int(row["id"]) for row in conn.execute("SELECT id FROM amz_sites")]
+    except sqlite3.Error:
+        conn.close()
+        return
+    conn.close()
+    for site_id in site_ids:
+        started = time.perf_counter()
+        try:
+            payload = _build_home(site_id, 10)
+            _HOME_CACHE[_home_key(site_id, 10)] = (time.monotonic(), payload)
+            _cache_put(f"home:{site_id}:10", payload)
+            logger.info("amz-view-cache 预热推荐 site=%s 用时 %.0fms", site_id, (time.perf_counter() - started) * 1000)
+        except Exception as exc:  # noqa: BLE001 - 预热失败不影响服务
+            logger.warning("amz-view-cache 预热推荐失败 site=%s: %s", site_id, exc)
+        try:
+            rows = _build_sources(site_id)
+            _SOURCES_CACHE[site_id] = (time.monotonic(), rows)
+            _cache_put(f"sources:{site_id}", rows)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("amz-view-cache 预热类目失败 site=%s: %s", site_id, exc)
 
 
 def _home_key(site_id: int, limit: int) -> tuple[int, int]:
@@ -674,6 +769,19 @@ def home(
     cached = _cached_home(site_id, limit)
     if cached is not None:
         return cached
+    # 进程重启后内存缓存是空的，先读上次落库的结果，避免首屏撞上冷读
+    persisted = _cache_get(f"home:{site_id}:{limit}", _VIEW_CACHE_TTL_HOME)
+    if persisted:
+        _HOME_CACHE[_home_key(site_id, limit)] = (time.monotonic(), persisted)
+        return persisted
+    payload = _build_home(site_id, limit)
+    _HOME_CACHE[_home_key(site_id, limit)] = (time.monotonic(), payload)
+    _cache_put(f"home:{site_id}:{limit}", payload)
+    return payload
+
+
+def _build_home(site_id: int, limit: int) -> dict[str, Any]:
+    """实时计算四个推荐分区（无缓存路径，供接口与启动预热共用）。"""
     conn = _connect_user()
     if conn is None:
         raise HTTPException(status_code=503, detail="商品库尚未初始化")
@@ -719,11 +827,14 @@ def home(
             {
                 "key": "new",
                 "title": "潜力新品",
-                "subtitle": "上架时间较短、评价正在增长的商品",
+                "subtitle": "最近入库、评价正在积累的商品",
+                # listed_days 只有详情页能拿到，列表采集几乎全为 NULL；
+                # 按它过滤会让这个分区永远是空的，还逼着 SQLite 扫 34 万行。
+                # 改用 first_seen（首次入库时间）倒序，走 (site_id, first_seen) 索引。
                 "products": _query_products(
                     conn,
-                    "p.listed_days IS NOT NULL AND p.listed_days <= 365 AND p.reviews > 0",
-                    "p.listed_days ASC, p.rating DESC",
+                    "p.first_seen IS NOT NULL",
+                    "p.first_seen DESC",
                     limit,
                     site_id=site_id,
                     dedupe=False,
@@ -738,7 +849,6 @@ def home(
             (site_id,),
         ).fetchone()[0]
     payload = {"sections": sections, "source": "amz-products", "site_id": site_id, "total": total}
-    _HOME_CACHE[_home_key(site_id, limit)] = (time.monotonic(), payload)
     return payload
 
 
@@ -767,25 +877,36 @@ def discover_sources(
     cached = _cached_sources(site_id)
     if cached is not None:
         return cached
+    persisted = _cache_get(f"sources:{site_id}", _VIEW_CACHE_TTL_SOURCES)
+    if persisted:
+        _SOURCES_CACHE[site_id] = (time.monotonic(), persisted)
+        return persisted
+    payload = _build_sources(site_id)
+    _SOURCES_CACHE[site_id] = (time.monotonic(), payload)
+    _cache_put(f"sources:{site_id}", payload)
+    return payload
+
+
+def _build_sources(site_id: int) -> list[dict[str, Any]]:
+    """实时统计一级大类与商品数（无缓存路径，供接口与启动预热共用）。"""
     conn = _connect_user()
     if conn is None:
         return []
     with conn:
+        # 不能 JOIN amz_products：优化器会先扫 174 万行类目关系再逐条回连商品，
+        # 实测 101 秒。大类计数本身就是「该大类下有多少个 level=0 的 ASIN」，
+        # 只读关系表即可，走 (site_id, level, category_name) 覆盖索引约 350ms。
         rows = conn.execute(
             """
-            SELECT pc.category_name AS name, COUNT(DISTINCT pc.asin) AS count
-            FROM amz_product_categories pc
-            JOIN amz_products p ON p.asin = pc.asin AND p.site_id = pc.site_id
-            WHERE pc.site_id = ? AND pc.level = 0 AND pc.category_name <> ''
-              AND p.image_url IS NOT NULL AND p.image_url <> ''
-            GROUP BY pc.category_name
+            SELECT category_name AS name, COUNT(DISTINCT asin) AS count
+            FROM amz_product_categories
+            WHERE site_id = ? AND level = 0 AND category_name <> ''
+            GROUP BY category_name
             ORDER BY count DESC, name ASC
             """,
             (site_id,),
         ).fetchall()
-    payload = [{"name": row["name"], "count": row["count"]} for row in rows]
-    _SOURCES_CACHE[site_id] = (time.monotonic(), payload)
-    return payload
+    return [{"name": row["name"], "count": row["count"]} for row in rows]
 
 
 def _cached_sources(site_id: int) -> Optional[list[dict[str, Any]]]:
@@ -794,6 +915,106 @@ def _cached_sources(site_id: int) -> Optional[list[dict[str, Any]]]:
     if hit and time.monotonic() - hit[0] < _AMZ_VIEW_CACHE_TTL:
         return hit[1]
     return None
+
+
+# 探索页排序键。listed_days 在库里几乎全为 NULL（只有详情页能拿到上架日期），
+# 按它排序等于随机，改为「首次入库时间」倒序，语义是「最新采到的新品」。
+_DISCOVER_ORDER: dict[str, str] = {
+    "reviews": "p.reviews DESC",
+    "rating": "p.rating DESC, p.reviews DESC",
+    "price_asc": "p.price ASC, p.reviews DESC",
+    "price_desc": "p.price DESC, p.reviews DESC",
+    "newest": "p.first_seen DESC",
+}
+
+# 排序前必须排除的空值：SQLite 认为 NULL 小于任何值，DESC 时 NULL 排最前，
+# ASC 时也排最前，于是每次排序都先扫一遍全表的空值行再逐行做类别判定。
+# 实测 Automotive 按 newest 要 147 秒、按 price_asc 要 5.3 秒，加上非空条件后改善两个数量级。
+_DISCOVER_REQUIRED: dict[str, str] = {
+    "reviews": "p.reviews IS NOT NULL",
+    "rating": "p.rating IS NOT NULL",
+    "price_asc": "p.price IS NOT NULL AND p.price > 0",
+    "price_desc": "p.price IS NOT NULL AND p.price > 0",
+    "newest": "p.first_seen IS NOT NULL",
+}
+
+# 大类 -> ASIN 集合（大类动辄 9 万条，一次索引扫描约 80ms），按（大类，站点）短缓存
+_CATEGORY_ASINS_CACHE: dict[tuple[str, int], tuple[float, list[str]]] = {}
+_CATEGORY_ASINS_TTL = 300.0
+# 类目 ASIN 集合上限：单条 SQL 的 IN 参数上限按 SQLite 默认 32766 留余量
+_CATEGORY_ASINS_LIMIT = 30000
+# 低于这个规模直接用 IN 点查：走 (site_id, asin) 唯一索引，几十行到几千行都是毫秒级。
+# 再大就不能 IN（要么超参数上限，要么点查次数过多），改用 CTE 物化。
+_DISCOVER_IN_MAX = 3000
+
+
+def _category_asins(conn: sqlite3.Connection, category: str, site_id: int) -> list[str]:
+    """取某大类下 level=0 的 ASIN 集合，走 (site_id, level, category_name) 索引。"""
+    key = (category, site_id)
+    hit = _CATEGORY_ASINS_CACHE.get(key)
+    if hit and time.monotonic() - hit[0] < _CATEGORY_ASINS_TTL:
+        return hit[1]
+    rows = conn.execute(
+        "SELECT DISTINCT asin FROM amz_product_categories "
+        "WHERE site_id = ? AND level = 0 AND category_name = ? LIMIT ?",
+        (site_id, category, _CATEGORY_ASINS_LIMIT + 1),
+    ).fetchall()
+    asins = [row["asin"] for row in rows]
+    _CATEGORY_ASINS_CACHE[key] = (time.monotonic(), asins)
+    if len(_CATEGORY_ASINS_CACHE) > 128:
+        _CATEGORY_ASINS_CACHE.clear()
+    return asins
+
+
+def _discover_page(
+    conn: sqlite3.Connection,
+    category: str,
+    site_id: int,
+    sort: str,
+    limit: int,
+    offset: int,
+) -> list[dict[str, Any]]:
+    """探索页单页商品，按大类规模分两条路径。
+
+    大类动辄 9 万个 ASIN。原来的 ``JOIN 商品表 ORDER BY reviews`` 要把 9 万行整行
+    （含 title / image_url 大字段）读出来做临时 B 树排序，冷缓存首次实测 33 秒。
+    这里不再对大表整行排序：
+
+    - 3000 条以内：先取 ASIN 集合（覆盖索引，约 2ms），再用 ``INDEXED BY`` 强制走
+      ``(site_id, asin)`` 唯一索引点查。不强制的话 SQLite 会为了免排序去扫整条
+      ``(site_id, reviews)`` 索引，低占比大类要扫十几万行才凑够 30 个（实测 70 秒）；
+    - 更大的大类：用 ``MATERIALIZED`` CTE 只把排好序的 30 个 ASIN 物化出来，
+      再回表取整行，避免把 9 万行宽表数据搬进临时 B 树（实测 12ms）。
+    """
+    order_by = _DISCOVER_ORDER.get(sort, _DISCOVER_ORDER["reviews"])
+    required = _DISCOVER_REQUIRED.get(sort, _DISCOVER_REQUIRED["reviews"])
+    asins = _category_asins(conn, category, site_id)
+    if not asins:
+        return []
+    if len(asins) <= _DISCOVER_IN_MAX:
+        placeholders = ",".join("?" for _ in asins)
+        sql = (
+            f"SELECT {_PRODUCT_FIELDS} FROM amz_products p "
+            f"INDEXED BY sqlite_autoindex_amz_products_1 "
+            f"WHERE p.site_id = ? AND p.asin IN ({placeholders}) AND {required} "
+            f"ORDER BY {order_by} LIMIT ? OFFSET ?"
+        )
+        return [_row_to_product(row) for row in conn.execute(sql, (site_id, *asins, limit, offset))]
+    cte_order = order_by.replace("p.", "p2.")
+    cte_required = required.replace("p.", "p2.")
+    sql = (
+        "WITH top AS MATERIALIZED ("
+        "  SELECT p2.asin FROM amz_products p2 WHERE p2.site_id = ? AND " + cte_required + " AND EXISTS ("
+        "    SELECT 1 FROM amz_product_categories pc WHERE pc.site_id = p2.site_id "
+        "    AND pc.asin = p2.asin AND pc.level = 0 AND pc.category_name = ?"
+        "  ) ORDER BY " + cte_order + " LIMIT ? OFFSET ?"
+        ") "
+        f"SELECT {_PRODUCT_FIELDS} FROM top JOIN amz_products p ON p.asin = top.asin AND p.site_id = ?"
+    )
+    return [
+        _row_to_product(row)
+        for row in conn.execute(sql, (site_id, category, limit, offset, site_id))
+    ]
 
 
 @router.get("/products/{asin}", summary="Amazon 单品详情")
@@ -1161,21 +1382,20 @@ def discover(
     site_id: int = Query(default=1, ge=1),
 ) -> Any:
     """按大类分页返回商品，供探索页无限滚动使用。"""
-    order_by = {
-        "reviews": "p.reviews DESC",
-        "rating": "p.rating DESC, p.reviews DESC",
-        "price_asc": "p.price ASC, p.reviews DESC",
-        "price_desc": "p.price DESC, p.reviews DESC",
-        "newest": "p.listed_days ASC, p.reviews DESC",
-    }[sort]
     offset = (page - 1) * count
+    cache_key = f"discover:{site_id}:{category}:{sort}:{count}:{page}"
+    # 只缓存首屏默认排序：翻页和换排序是用户主动深挖，实时查更准确；
+    # 而且 17 个大类 × 5 种排序都落盘会把缓存文件撑到 2MB，读写反而不划算。
+    use_cache = page == 1 and sort == "reviews"
+    if use_cache:
+        persisted = _cache_get(cache_key, _VIEW_CACHE_TTL_DISCOVER)
+        if persisted:
+            return persisted
     conn = _connect_user()
     if conn is None:
         return {"category": category, "page": page, "count": count, "total": 0, "items": [], "site_id": site_id}
     with conn:
-        products = _query_products(
-            conn, limit=count, offset=offset, order_by=order_by, category=category, site_id=site_id
-        )
+        products = _discover_page(conn, category, site_id, sort, count, offset)
         # 大类总数已由 /discover/sources 算过（同口径 DISTINCT asin），命中缓存就不再重扫
         total = None
         for source in _cached_sources(site_id) or []:
@@ -1185,15 +1405,13 @@ def discover(
         if total is None:
             total = conn.execute(
                 """
-                SELECT COUNT(DISTINCT p.asin)
-                FROM amz_products p
-                JOIN amz_product_categories pc ON pc.asin = p.asin AND pc.site_id = p.site_id
-                WHERE pc.site_id = ? AND pc.level = 0 AND pc.category_name = ?
-                  AND p.image_url IS NOT NULL AND p.image_url <> ''
+                SELECT COUNT(DISTINCT asin)
+                FROM amz_product_categories
+                WHERE site_id = ? AND level = 0 AND category_name = ?
                 """,
                 (site_id, category),
             ).fetchone()[0]
-    return {
+    payload = {
         "category": category,
         "page": page,
         "count": count,
@@ -1201,3 +1419,6 @@ def discover(
         "items": products,
         "site_id": site_id,
     }
+    if use_cache:
+        _cache_put(cache_key, payload)
+    return payload

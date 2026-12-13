@@ -172,6 +172,24 @@ def init_db() -> None:
     except Exception as error:  # 补列失败不影响启动，日志留痕
         logger.warning(f"AMZ schema 补列失败：{error}")
 
+    # AMZ 查询关键索引（已有库同样要补，否则大表分页退化成全表排序）
+    try:
+        from app.application.amz.schema import ensure_amz_indexes
+
+        ensure_amz_indexes()
+    except Exception as error:  # 建索引失败不影响启动，只是查询会慢
+        logger.warning(f"AMZ schema 补索引失败：{error}")
+
+    # 首屏视图后台预热：主库 900MB，冷读一次要十几秒，放到线程里先跑一遍
+    try:
+        import threading
+
+        from app.api.endpoints.amz import warm_views
+
+        threading.Thread(target=warm_views, name="amz-view-warm", daemon=True).start()
+    except Exception as error:  # 预热失败不影响启动
+        logger.warning(f"AMZ 首屏预热启动失败：{error}")
+
 
 def update_db(alembic_cfg: Config | None = None) -> None:
     """

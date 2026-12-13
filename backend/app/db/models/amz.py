@@ -140,6 +140,11 @@ class AmzProduct(Base):
         Index("ix_amz_product_site_reviews", "site_id", "reviews"),
         Index("ix_amz_product_site_rating", "site_id", "rating"),
         Index("ix_amz_product_site_last_seen", "site_id", "last_seen"),
+        # 以下三个给推荐分区与探索页排序用；DESC 排序靠 SQLite 反向扫描同一条索引。
+        # 已有库由 app.application.amz.schema.ensure_amz_indexes 在启动时补齐。
+        Index("ix_amz_p_site_rating_reviews", "site_id", "rating", "reviews"),
+        Index("ix_amz_p_site_first_seen", "site_id", "first_seen"),
+        Index("ix_amz_p_site_price", "site_id", "price"),
     )
 
 
@@ -169,6 +174,9 @@ class AmzProductCategory(Base):
         # 详情卡片按「站点 + ASIN」取类目：没有它优化器会误选 is_direct 单列索引，
         # 在百万行表上退化成全表扫描（实测冷查询 24 秒）。
         Index("ix_amz_product_categories_site_asin", "site_id", "asin"),
+        # 探索页按大类取 asin 与大类计数；已有库由 ensure_amz_indexes 启动时补齐。
+        # asin 必须进索引，否则 DISTINCT asin 每条都要回表。
+        Index("ix_amz_pc_level_name_asin", "site_id", "level", "category_name", "asin"),
     )
 
 
