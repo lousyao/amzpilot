@@ -167,6 +167,9 @@ const variants = computed(() => {
 const variantItems = computed<any[]>(() => (Array.isArray(variants.value?.items) ? variants.value.items : []))
 const adItems = computed<any[]>(() => (Array.isArray(related.value?.ads) ? related.value.ads : []))
 const similarItems = computed<any[]>(() => (Array.isArray(related.value?.similar) ? related.value.similar : []))
+// 来源标记：amazon 表示详情页区块实时解析，local 表示同细分类目本地采样兜底。
+const adsFromAmazon = computed(() => related.value?.sources?.ads === 'amazon')
+const similarFromAmazon = computed(() => related.value?.sources?.similar === 'amazon')
 
 function money(value: any) {
   return value == null ? '—' : `$${Number(value).toFixed(2)}`
@@ -547,7 +550,7 @@ watch(
           <template #title>
             <h2 class="media-section-title">
               推荐
-              <span class="text-medium-emphasis text-body-2 ms-2">同细分类目 · 本地已采商品</span>
+              <span class="text-medium-emphasis text-body-2 ms-2">{{ adsFromAmazon ? '亚马逊广告位' : '同细分类目 · 本地已采商品' }}</span>
             </h2>
           </template>
           <template #item="{ item }">
@@ -576,7 +579,7 @@ watch(
           <template #title>
             <h2 class="media-section-title">
               相似产品
-              <span class="text-medium-emphasis text-body-2 ms-2">同细分类目 · 价格相近</span>
+              <span class="text-medium-emphasis text-body-2 ms-2">{{ similarFromAmazon ? '亚马逊详情页相似位' : '同细分类目 · 价格相近' }}</span>
             </h2>
           </template>
           <template #item="{ item }">

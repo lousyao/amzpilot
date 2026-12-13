@@ -1116,6 +1116,7 @@ def product_related(
     - ``similar``：同节点、价格在本品 ±40% 区间的商品
     """
     keyword = asin.strip().upper()
+    _t0 = time.monotonic()
     cache_key = (keyword, int(site_id or 0), int(limit))
     cached = _RELATED_CACHE.get(cache_key)
     if cached and time.monotonic() - cached[0] < _AMZ_VIEW_CACHE_TTL:
@@ -1123,6 +1124,7 @@ def product_related(
     conn = _connect_user(budget=15.0)
     if conn is None:
         return {"variants": {}, "ads": [], "similar": []}
+
 
     def _card(row: Any) -> dict[str, Any]:
         return {
@@ -1147,6 +1149,7 @@ def product_related(
                 site = base["site_id"] if base else 1
 
             variants: dict[str, Any] = {}
+            detail_payload: dict[str, Any] = {}
             drow = conn.execute(
                 "SELECT detail_json FROM amz_product_details WHERE asin = ? AND site_id = ? "
                 "ORDER BY fetched_at DESC, id DESC LIMIT 1",
@@ -1154,7 +1157,7 @@ def product_related(
             ).fetchone()
             if drow and drow["detail_json"]:
                 try:
-                    detail_payload = json.loads(drow["detail_json"])
+                    detail_payload = json.loads(drow["detail_json"]) or {}
                 except (TypeError, ValueError):
                     detail_payload = {}
                 raw = (detail_payload or {}).get("variations") or {}
@@ -1166,13 +1169,16 @@ def product_related(
                     sub_map: dict[str, Any] = {}
                     if wanted:
                         placeholders = ",".join("?" for _ in wanted)
+                        # 不能带 ORDER BY last_seen：34 万行的表上优化器会放弃 asin 点查，
+                        # 改成顺着 (site_id, last_seen) 索引全站扫一遍再过滤，实测 77 秒。
                         for sub in conn.execute(
-                            f"SELECT asin, title, image_url, price, product_url FROM amz_products "
-                            f"WHERE site_id = ? AND asin IN ({placeholders}) "
-                            f"ORDER BY last_seen DESC",
+                            f"SELECT asin, title, image_url, price, product_url, last_seen FROM amz_products "
+                            f"WHERE site_id = ? AND asin IN ({placeholders})",
                             (site, *wanted),
                         ).fetchall():
-                            sub_map.setdefault(sub["asin"], sub)
+                            kept = sub_map.get(sub["asin"])
+                            if kept is None or str(sub["last_seen"] or "") > str(kept["last_seen"] or ""):
+                                sub_map[sub["asin"]] = sub
                     items: list[dict[str, Any]] = []
                     for item in raw_items[:24]:
                         sub = sub_map.get(str(item.get("asin") or ""))
@@ -1182,9 +1188,12 @@ def product_related(
                                 "values": item.get("values") or [],
                                 "selected": bool(item.get("selected")),
                                 "title": (sub["title"] if sub else "") or "",
-                                "image_url": (sub["image_url"] if sub else "")
+                                # 详情页色块自带的缩略图最准，其次本地库，最后按 ASIN 拼 Amazon 图
+                                "image_url": (item.get("image") or "")
+                                or ((sub["image_url"] if sub else "") or "")
                                 or f"https://images-na.ssl-images-amazon.com/images/P/{item.get('asin')}.01._SCLZZZZZZZ_.jpg",
-                                "price": sub["price"] if sub else None,
+                                "price": item.get("price") if item.get("price") is not None
+                                else (sub["price"] if sub else None),
                                 "url": (sub["product_url"] if sub else "")
                                 or f"https://www.amazon.com/dp/{item.get('asin')}",
                             }
@@ -1195,65 +1204,138 @@ def product_related(
                         "items": items,
                     }
 
-            node = conn.execute(
-                "SELECT node_id FROM amz_product_categories WHERE asin = ? AND site_id = ? "
-                "ORDER BY level DESC, is_direct DESC LIMIT 1",
-                (keyword, site),
-            ).fetchone()
             ads: list[dict[str, Any]] = []
             similar: list[dict[str, Any]] = []
-            if node and node["node_id"]:
-                # 不能把「节点 -> amz_products」写成 JOIN：SQLite 会选 (site_id) 前缀索引，
-                # 先按站点扫 28 万行商品再回连类目，单次要 80s 以上。
-                # 拆成「先取节点内 asin（走 (site_id,node_id) 覆盖索引），再按 asin IN 点查」。
-                node_key = (str(node["node_id"]), site)
-                node_hit = _NODE_ASINS_CACHE.get(node_key)
-                if node_hit and time.monotonic() - node_hit[0] < _NODE_ASINS_TTL:
-                    node_asins = node_hit[1]
-                else:
-                    node_asins = [
-                        row["asin"]
-                        for row in conn.execute(
-                            "SELECT DISTINCT asin FROM amz_product_categories "
-                            "WHERE node_id = ? AND site_id = ? AND asin <> ? LIMIT 400",
-                            (node["node_id"], site, keyword),
-                        ).fetchall()
-                    ]
-                    _NODE_ASINS_CACHE[node_key] = (time.monotonic(), node_asins)
-                    if len(_NODE_ASINS_CACHE) > 512:
-                        _NODE_ASINS_CACHE.clear()
-                pool: list[dict[str, Any]] = []
-                if node_asins:
-                    placeholders = ",".join("?" for _ in node_asins)
-                    rows = conn.execute(
-                        "SELECT asin, title, image_url, price, rating, reviews, "
-                        "bsr_root, bsr_sub, product_url FROM amz_products "
-                        f"WHERE site_id = ? AND asin IN ({placeholders})",
-                        (site, *node_asins),
-                    ).fetchall()
-                    # 同 ASIN 可能有多条（不同 last_seen），只保留最新一条。
-                    dedup: dict[str, Any] = {}
-                    for row in rows:
-                        dedup.setdefault(row["asin"], row)
-                    pool = [_card(row) for row in dedup.values()]
-                    pool.sort(
-                        key=lambda item: (
-                            item["bsr_sub"] is None,
-                            item["bsr_sub"] or 0,
-                            -(item["rating"] or 0),
-                        )
+            node: Any = None
+
+            # 详情页解析到的真实区块优先：similar 是 sims-simsContainer_feature_div_*，
+            # 广告是 sims-sponsoredProducts_*（本页没有就保持本地样本并标注来源）。
+            # 这一段只按 ASIN 点查，几十毫秒，放在最前面，后面本地采样超时也不影响它。
+            ads_source = "local"
+            similar_source = "local"
+            real_sponsored = detail_payload.get("sponsored") or []
+            real_similar = detail_payload.get("similar") or []
+            wanted_real = [
+                str(item.get("asin") or "").upper()
+                for item in (list(real_sponsored) + list(real_similar))[:48]
+                if item.get("asin")
+            ]
+            real_map: dict[str, Any] = {}
+            if wanted_real:
+                unique_real = list(dict.fromkeys(wanted_real))
+                placeholders = ",".join("?" for _ in unique_real)
+                # 同上：不带 ORDER BY，避免优化器退化成全站顺序扫。
+                for row in conn.execute(
+                    f"SELECT asin, title, image_url, price, rating, reviews, bsr_root, bsr_sub, "
+                    f"product_url, last_seen FROM amz_products WHERE site_id = ? AND asin IN ({placeholders})",
+                    (site, *unique_real),
+                ).fetchall():
+                    kept = real_map.get(row["asin"])
+                    if kept is None or str(row["last_seen"] or "") > str(kept["last_seen"] or ""):
+                        real_map[row["asin"]] = row
+
+            def _merge_real(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+                """以 Amazon 区块的顺序和 ASIN 为准，本地库只补空字段。"""
+                merged: list[dict[str, Any]] = []
+                for item in items[:limit]:
+                    asin_value = str(item.get("asin") or "").upper()
+                    if not asin_value:
+                        continue
+                    row = real_map.get(asin_value)
+                    merged.append(
+                        {
+                            "asin": asin_value,
+                            "title": (row["title"] if row else "") or item.get("title") or "",
+                            "image_url": item.get("image_url") or ((row["image_url"] if row else "") or ""),
+                            "price": item.get("price") if item.get("price") is not None
+                            else (row["price"] if row else None),
+                            "rating": item.get("rating") if item.get("rating") is not None
+                            else (row["rating"] if row else None),
+                            "reviews": row["reviews"] if row else None,
+                            "bsr_root": row["bsr_root"] if row else None,
+                            "bsr_sub": row["bsr_sub"] if row else None,
+                            "url": item.get("url") or ((row["product_url"] if row else "") or ""),
+                            "source": "amazon",
+                        }
                     )
-                ads = pool[:limit]
-                base_price = base["price"] if base else None
-                if base_price:
-                    low, high = base_price * 0.6, base_price * 1.6
-                    similar = [item for item in pool if item.get("price") and low <= item["price"] <= high][:limit]
-                if not similar:
-                    similar = pool[:limit]
+                return merged
+
+            if real_sponsored:
+                merged_ads = _merge_real(real_sponsored)
+                if merged_ads:
+                    ads, ads_source = merged_ads, "amazon"
+            if real_similar:
+                merged_similar = _merge_real(real_similar)
+                if merged_similar:
+                    similar, similar_source = merged_similar, "amazon"
+
+            # 本地同节点采样只作为真实区块缺失时的兜底。节点取 ASIN 在深层节点上
+            # 可能上万行，单独兜底：超时/中断只丢这一块，不把整页打成空。
+            if not ads or not similar:
+                try:
+                    node = conn.execute(
+                        "SELECT node_id FROM amz_product_categories WHERE asin = ? AND site_id = ? "
+                        "ORDER BY level DESC, is_direct DESC LIMIT 1",
+                        (keyword, site),
+                    ).fetchone()
+                    if node and node["node_id"]:
+                        # 不能把「节点 -> amz_products」写成 JOIN：SQLite 会选 (site_id) 前缀索引，
+                        # 先按站点扫 28 万行商品再回连类目，单次要 80s 以上。
+                        # 拆成「先取节点内 asin（走覆盖索引），再按 asin IN 点查」。
+                        node_key = (str(node["node_id"]), site)
+                        node_hit = _NODE_ASINS_CACHE.get(node_key)
+                        if node_hit and time.monotonic() - node_hit[0] < _NODE_ASINS_TTL:
+                            node_asins = node_hit[1]
+                        else:
+                            node_asins = [
+                                row["asin"]
+                                for row in conn.execute(
+                                    "SELECT DISTINCT asin FROM amz_product_categories "
+                                    "WHERE site_id = ? AND node_id = ? AND asin <> ? LIMIT 400",
+                                    (site, node["node_id"], keyword),
+                                ).fetchall()
+                            ]
+                            _NODE_ASINS_CACHE[node_key] = (time.monotonic(), node_asins)
+                            if len(_NODE_ASINS_CACHE) > 512:
+                                _NODE_ASINS_CACHE.clear()
+                        pool: list[dict[str, Any]] = []
+                        if node_asins:
+                            placeholders = ",".join("?" for _ in node_asins)
+                            rows = conn.execute(
+                                "SELECT asin, title, image_url, price, rating, reviews, "
+                                "bsr_root, bsr_sub, product_url FROM amz_products "
+                                f"WHERE site_id = ? AND asin IN ({placeholders})",
+                                (site, *node_asins),
+                            ).fetchall()
+                            # 同 ASIN 可能有多条（不同 last_seen），只保留最新一条。
+                            dedup: dict[str, Any] = {}
+                            for row in rows:
+                                dedup.setdefault(row["asin"], row)
+                            pool = [_card(row) for row in dedup.values()]
+                            pool.sort(
+                                key=lambda item: (
+                                    item["bsr_sub"] is None,
+                                    item["bsr_sub"] or 0,
+                                    -(item["rating"] or 0),
+                                )
+                            )
+                        if not ads:
+                            ads = pool[:limit]
+                        if not similar:
+                            base_price = base["price"] if base else None
+                            if base_price:
+                                low, high = base_price * 0.6, base_price * 1.6
+                                similar = [
+                                    item for item in pool if item.get("price") and low <= item["price"] <= high
+                                ][:limit]
+                            if not similar:
+                                similar = pool[:limit]
+                except sqlite3.Error as node_err:
+                    logger.warning("[amz] related 同节点兜底失败 %s: %s", keyword, node_err)
 
     except sqlite3.Error as err:
         # 查询超时/锁等待时宁可让三排留空，也不要把整页拖住。
-        logger.warning("[amz] related 查询失败 %s: %s", keyword, err)
+        logger.warning("[amz] related 查询失败 %s: %s (+%.3fs)", keyword, err, time.monotonic() - _t0)
         return {"variants": {}, "ads": [], "similar": []}
 
     payload = {
@@ -1262,6 +1344,7 @@ def product_related(
         "variants": variants,
         "ads": ads,
         "similar": similar,
+        "sources": {"ads": ads_source, "similar": similar_source},
     }
     _RELATED_CACHE[cache_key] = (time.monotonic(), payload)
     if len(_RELATED_CACHE) > 256:

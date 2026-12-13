@@ -513,6 +513,10 @@ def _variations(soup: BeautifulSoup, asin: str) -> dict[str, Any]:
     Amazon 新版详情把变体数据塞在 ``twister-js-init-dpx-data`` 脚本里的
     ``dimensionValuesDisplayData``（ASIN → 各维度取值），老版则是
     ``#twister li[data-defaultasin]``。两条路都试，拿不到就返回空，不造假。
+
+    同一份页面里 ``#inline-twister-row-*`` 还会给每个色块带缩略图和价格
+    （实测 color 行 5 个色块里 4 个有 img、2 个有价），这里一并取出来，
+    拿不到的保持 None，由详情接口回落到本地库或入队补采。
     """
     html = str(soup)
     dimensions: list[str] = []
@@ -522,6 +526,25 @@ def _variations(soup: BeautifulSoup, asin: str) -> dict[str, Any]:
     if match:
         dimensions = [item.strip().strip('"') for item in match.group(1).split(",") if item.strip()]
     dimensions = [_DIMENSION_LABELS.get(name, name) for name in dimensions]
+
+    # 色块自带的主图与价格：只在 inline twister 里有，按 ASIN 建表后统一回填。
+    # 新版页面色块的属性是 data-asin，老版是 data-defaultasin，两个都认。
+    swatch_meta: dict[str, dict[str, Any]] = {}
+    for row in soup.select("[id^='inline-twister-row']"):
+        for node in row.select("li"):
+            found = (node.get("data-asin") or node.get("data-defaultasin") or "").strip().upper()
+            if not found or found in swatch_meta:
+                continue
+            img = node.select_one("img")
+            image = ""
+            if img:
+                image = (img.get("src") or img.get("data-src") or "").strip()
+            price_node = node.select_one(".a-color-price, .a-price .a-offscreen, .a-offscreen")
+            price = _number(price_node.get_text(" ", strip=True)) if price_node else None
+            if price is None:
+                price_match = re.search(r"\$\s*([\d,]+(?:\.\d+)?)", node.get_text(" ", strip=True))
+                price = _number(price_match.group(1)) if price_match else None
+            swatch_meta[found] = {"image": image, "price": price}
 
     items: list[dict[str, Any]] = []
     block = re.search(r'"dimensionValuesDisplayData"\s*:\s*\{(.*?)\}', html, re.S)
@@ -561,11 +584,14 @@ def _variations(soup: BeautifulSoup, asin: str) -> dict[str, Any]:
         if key in seen:
             continue
         seen.add(key)
+        meta = swatch_meta.get(key) or {}
         unique.append(
             {
                 "asin": key,
                 "values": _clean_values(item["values"]),
                 "selected": key == asin.upper(),
+                "image": meta.get("image") or "",
+                "price": meta.get("price"),
             }
         )
     if not unique:
@@ -574,6 +600,78 @@ def _variations(soup: BeautifulSoup, asin: str) -> dict[str, Any]:
         depth = max(len(item["values"]) for item in unique)
         dimensions = [f"维度{index + 1}" for index in range(depth)]
     return {"dimensions": dimensions, "count": len(unique), "items": unique}
+
+
+def _sims_containers(soup: BeautifulSoup, prefix: str) -> list[Any]:
+    """按容器 id 前缀找出推荐轮播区块。
+
+    Amazon 的相似位是 ``sims-simsContainer_feature_div_0/1/2``（每个区块
+    6 张 ``.a-carousel-card``），广告位是 ``sims-sponsoredProducts_feature_div_*``
+    与 ``#sp_detail``。没有对应区块时返回空列表，不拼凑。
+    """
+    return [node for node in soup.select("[id]") if (node.get("id") or "").startswith(prefix)]
+
+
+def _carousel_items(containers: list[Any], limit: int = 24) -> list[dict[str, Any]]:
+    """把轮播区块里的卡片解析成商品卡；字段缺失留空。"""
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for node in containers:
+        for card in node.select(".a-carousel-card"):
+            link = card.select_one("a[href*='/dp/'], a[href*='/gp/product/']")
+            if not link:
+                continue
+            found = re.search(r"/(?:dp|gp/product)/([A-Z0-9]{10})", link.get("href") or "")
+            if not found:
+                continue
+            asin = found.group(1).upper()
+            if asin in seen:
+                continue
+            seen.add(asin)
+            img = card.select_one("img")
+            image = ""
+            if img:
+                image = (img.get("src") or img.get("data-src") or "").strip()
+            price_node = card.select_one(".a-price .a-offscreen, .a-color-price")
+            rating_node = card.select_one(".a-icon-alt")
+            # 相似位卡片的标题不一定在 span 里：本页样本整块没有 .a-truncate-full，
+            # 商品名只出现在图片 alt 上，纯文本 span 拿到的是「Get it as soon as ...」配送文案。
+            title_node = card.select_one(".a-truncate-full")
+            title = (title_node.get_text(" ", strip=True) if title_node else "").strip()
+            if len(title) < 8:
+                for cand in card.select("a.a-link-normal span, .a-size-base-plus, .a-size-base"):
+                    text = cand.get_text(" ", strip=True)
+                    if len(text) > 12 and not text.lower().startswith("get it as soon"):
+                        title = text
+                        break
+            if len(title) < 8 and img:
+                title = (img.get("alt") or "").strip()
+            items.append(
+                {
+                    "asin": asin,
+                    "title": title,
+                    "image_url": image,
+                    "price": _number(price_node.get_text(" ", strip=True)) if price_node else None,
+                    "rating": _number(rating_node.get_text(" ", strip=True)) if rating_node else None,
+                    "url": f"https://www.amazon.com/dp/{asin}",
+                }
+            )
+            if len(items) >= limit:
+                return items
+    return items
+
+
+def _similar_products(soup: BeautifulSoup) -> list[dict[str, Any]]:
+    """详情页真实「相似产品」位（sims-simsContainer_feature_div_*）。"""
+    return _carousel_items(_sims_containers(soup, "sims-simsContainer_feature_div_"))
+
+
+def _sponsored_products(soup: BeautifulSoup) -> list[dict[str, Any]]:
+    """详情页真实「广告」位；本页没有该区块时返回空列表，不用本地样本顶替。"""
+    items = _carousel_items(_sims_containers(soup, "sims-sponsoredProducts"))
+    if items:
+        return items
+    return _carousel_items(_sims_containers(soup, "sp_detail"))
 
 
 def parse_detail_html(html: str, asin: str) -> dict[str, Any]:
@@ -612,6 +710,10 @@ def parse_detail_html(html: str, asin: str) -> dict[str, Any]:
     ships_from, sold_by, fulfillment = _offer_info(soup)
     manufacture_year = _manufacture_year(attrs)
     variations = _variations(soup, asin)
+    # 详情页真实的「相似产品」与「广告」位。没有对应区块就是空列表，
+    # 由接口层决定回落到本地样本还是留空，解析层不编造商品。
+    similar_products = _similar_products(soup)
+    sponsored_products = _sponsored_products(soup)
 
     return {
         "asin": asin,
@@ -653,6 +755,8 @@ def parse_detail_html(html: str, asin: str) -> dict[str, Any]:
         "availability": availability,
         "seller": seller,
         "variations": variations,
+        "similar": similar_products,
+        "sponsored": sponsored_products,
     }
 
 
@@ -830,6 +934,47 @@ async def _upsert_product(
         }
     )
     product.last_seen = now
+
+    # 变体矩阵里带的缩略图/价格回填到子体行：子体只出现在候选列表里时
+    # （没有自己的详情页），主图和价格一直是空的，卡片就显示「—」和空图。
+    variant_items = (parsed.get("variations") or {}).get("items") or []
+    variant_meta = {
+        str(item.get("asin") or "").upper(): item
+        for item in variant_items
+        if item.get("asin") and (item.get("image") or item.get("price") is not None)
+    }
+    if variant_meta:
+        subs = (
+            await db.execute(
+                select(AmzProduct).where(
+                    AmzProduct.site_id == site_id,
+                    AmzProduct.asin.in_(list(variant_meta)),
+                )
+            )
+        ).scalars().all()
+        known = {(sub.asin or "").upper() for sub in subs}
+        for sub in subs:
+            meta = variant_meta.get((sub.asin or "").upper()) or {}
+            if not sub.image_url and meta.get("image"):
+                sub.image_url = meta["image"]
+            if sub.price is None and meta.get("price") is not None:
+                sub.price = meta["price"]
+        # 子体只在色块列表里出现、从没被当成榜单商品采过时，库里根本没有这条记录，
+        # 详情页变体条就是「—」加空图。先按色块给的图和价建行，标题等详情采集补。
+        for variant_key, meta in variant_meta.items():
+            if variant_key in known:
+                continue
+            db.add(
+                AmzProduct(
+                    site_id=site_id,
+                    asin=variant_key,
+                    first_seen=now,
+                    last_seen=now,
+                    image_url=meta.get("image") or None,
+                    price=meta.get("price"),
+                    product_url=f"https://www.amazon.com/dp/{variant_key}",
+                )
+            )
 
     # 面包屑最深类目补一条直接关系；没有 node id 时只更新主表类目名。
     nodes = parsed.get("category_nodes") or []
@@ -1063,6 +1208,8 @@ async def enrich_detail(detail_id: int) -> dict[str, Any]:
                     "seller": parsed["seller"],
                     "category_path": parsed["category_path"],
                     "variations": parsed.get("variations") or {},
+                    "similar": parsed.get("similar") or [],
+                    "sponsored": parsed.get("sponsored") or [],
                 }
             )
             detail.last_error = ""
@@ -1080,6 +1227,17 @@ async def enrich_detail(detail_id: int) -> dict[str, Any]:
             )
             await _upsert_product(db, detail.site_id, parsed)
             await _sync_library_items(db, detail.site_id, parsed)
+            # 变体里缺价或缺图的子体排进详情队列，采到后由 _upsert_product 自动补全；
+            # 每次最多 6 个，避免变体多的商品把风控配额一次打满。
+            pending_variants = [
+                str(item.get("asin")).upper()
+                for item in ((parsed.get("variations") or {}).get("items") or [])
+                if item.get("asin")
+                and str(item.get("asin")).upper() != asin.upper()
+                and (not item.get("image") or item.get("price") is None)
+            ][:6]
+            for variant_asin in pending_variants:
+                await queue_detail(db, site_id=detail.site_id, asin=variant_asin, source="variant")
             # 待确认库用详情字段复判一次：不合格的自动移出，避免人工逐个点。
             from app.application.amz.selection import recheck_pending
 

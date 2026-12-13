@@ -42,6 +42,13 @@ _AMZ_INDEXES: list[tuple[str, str]] = [
         "amz_products",
         "CREATE INDEX IF NOT EXISTS ix_amz_p_site_price ON amz_products (site_id, price)",
     ),
+    # 详情页「相似产品 / 广告」按节点取同款：只按 (site_id, node_id) 前缀取 DISTINCT asin
+    # 时每条命中都要回表，深层节点上万行要几十秒，覆盖索引后只读索引页。
+    (
+        "amz_product_categories",
+        "CREATE INDEX IF NOT EXISTS ix_amz_pc_node_asin "
+        "ON amz_product_categories (site_id, node_id, asin)",
+    ),
 ]
 
 # 早期版本建过的非覆盖索引：不删掉会被优化器选中，反而更慢
